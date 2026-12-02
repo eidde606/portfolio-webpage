@@ -10,3 +10,5 @@ backend/.ruff_cache
 .idea
 firebase.json
 my-functions
+
+.venv/
