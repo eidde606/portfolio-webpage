@@ -23,7 +23,7 @@ export function SiteHeader() {
   return (
     <header className="site-header">
       <div className="site-header-inner">
-        <Link className="brand" to="/" aria-label="Eddie Nazario home">
+        <Link className="brand" to="/">
           <span className="brand-mark" aria-hidden="true">
             {brandName}
           </span>

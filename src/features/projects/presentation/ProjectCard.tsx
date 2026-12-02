@@ -8,11 +8,7 @@ type ProjectCardProps = {
 export function ProjectCard({ project }: ProjectCardProps) {
   return (
     <article className="project-card">
-      <Link
-        className="project-card-link"
-        to={`/projects/${project.slug}`}
-        aria-label={`Read case study: ${project.title}`}
-      >
+      <Link className="project-card-link" to={`/projects/${project.slug}`}>
         {project.image ? (
           <img
             className="project-image"
