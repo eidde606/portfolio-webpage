@@ -38,8 +38,10 @@
 
 Netlify headers set a restrictive Content Security Policy, frame protection,
 MIME sniffing protection, a referrer policy, and a limited permissions policy.
-The CSP permits the existing EmailJS endpoint but does not permit the former
-chatbot iframe.
+The build adds the configured assistant API origin to the CSP from
+`VITE_ASSISTANT_API_BASE_URL`; when it is unset, assistant requests remain
+same-origin. The policy also permits the existing EmailJS endpoint and does
+not permit the former chatbot iframe.
 
 The contact form includes input validation and a honeypot. These browser-side
 checks do not replace provider-side rate limits, CAPTCHA, or abuse monitoring.

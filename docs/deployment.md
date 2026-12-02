@@ -11,11 +11,15 @@ The repository includes `netlify.toml` with:
 - Publish directory: `dist`
 - Node.js major version: 22
 - Security response headers, including a restrictive Content Security Policy
+  generated with the configured assistant API origin
 
 The existing `public/_redirects` file preserves React Router deep links. Set
 `VITE_SITE_URL` in the Netlify environment only after confirming the current
 public HTTPS origin. When unset, canonical URLs and the sitemap are omitted;
 the expired custom domain is not embedded in source or configuration.
+For a separately hosted assistant, set `VITE_ASSISTANT_API_BASE_URL` to its
+HTTPS base URL in Netlify. The build adds only that URL's origin to the
+Content Security Policy; when unset, requests remain same-origin.
 
 The contact form retains the existing EmailJS integration and uses public
 browser configuration. No private API key belongs in Netlify frontend build
