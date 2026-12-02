@@ -42,8 +42,11 @@ python -m app.features.ai_assistant.ingest
 
 This command makes paid embedding requests. It embeds all current Markdown
 documents first, then replaces the indexed chunk set in one database
-transaction so failed ingestion does not erase the existing index. It is not
-run in tests or CI.
+transaction so failed ingestion does not erase the existing index. Chunk IDs
+are deterministic hashes of source, chunk position, and content, and the
+transaction replaces rather than appends rows, so repeated ingestion does not
+create duplicate chunks. It does re-embed every chunk on each run, so repeat
+ingestion incurs embedding cost. It is not run in tests or CI.
 
 ## API and configuration
 
@@ -64,15 +67,26 @@ The API client has a 20-second request timeout and one bounded retry. The
 frontend has its own request timeout and displays a real unavailable/error
 state; it never creates a fake answer.
 
+## Evaluation dataset
+
+`backend/evaluations/portfolio_assistant_questions.json` contains 20 English
+and Spanish test questions, expected source documents, expected excerpts or
+not-verified outcomes, and prompt-injection checks. It is a review dataset,
+not an automated live runner; using it against OpenAI requires prior approval
+of the estimated provider cost.
+
 ## Local setup
 
 From the repository root, copy the local environment templates:
 
 ```sh
-cp .env.example .env.local
-cp backend/.env.example backend/.env
+if [ ! -f .env.local ]; then cp .env.example .env.local; fi
+if [ ! -f backend/.env ]; then cp backend/.env.example backend/.env; fi
 docker compose up -d database
 ```
+
+These commands preserve existing environment files. If either file already
+exists, add only the missing settings; do not replace the file.
 
 In the root `.env.local`, set the public backend URL:
 
@@ -114,6 +128,11 @@ approval and adding the key only to `backend/.env`, run from `backend/`:
 ```sh
 .venv/bin/python -m app.features.ai_assistant.ingest
 ```
+
+The default per-client daily limit is eight questions. Before running the
+20-question live evaluation, temporarily set
+`MAX_DAILY_REQUESTS_PER_CLIENT=20` in the local `backend/.env`; restore the
+default after evaluation. The global daily limit remains 80.
 
 Tests replace provider calls with mocks and do not require a key. The optional
 PostgreSQL integration test requires `TEST_DATABASE_URL` to be set to the
