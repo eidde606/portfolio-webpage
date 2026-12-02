@@ -8,6 +8,7 @@
 
 # testing
 /coverage
+/.pytest_cache
 /test-results
 /playwright-report
 /backend/.pytest_cache

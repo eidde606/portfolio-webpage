@@ -48,6 +48,14 @@ injection boundaries, and dependency direction. An optional integration test
 uses `TEST_DATABASE_URL` to exercise pgvector retrieval, atomic request limits,
 and token accounting against PostgreSQL. Tests never call OpenAI.
 
+## Known tooling debt
+
+`eslint@9.39.5` and `@eslint/js@9.39.5` are used because the latest stable
+`eslint-plugin-jsx-a11y@6.10.2` declares peer support only through ESLint 9.
+npm marks ESLint 9 as no longer supported. Upgrade to ESLint 10 when the
+accessibility plugin supports it, or replace it with a maintained compatible
+plugin; do not bypass peer checks with `--force` or `--legacy-peer-deps`.
+
 ## Local database verification
 
 The backend schema uses PostgreSQL and pgvector. To check a local migration,

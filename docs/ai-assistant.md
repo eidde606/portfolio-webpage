@@ -14,13 +14,16 @@ continues to work while the assistant reports that it is unavailable.
 5. Ignore results below the configured similarity threshold.
 6. Ask the configured OpenAI chat model for a JSON answer grounded in the
    remaining context.
-7. Validate the response, discard citations not present in retrieval results,
-   record provider token usage, and return source links.
+7. Require the answer to be an exact excerpt from a cited retrieved chunk;
+   otherwise return the explicit not-verified response.
+8. Record provider token usage and return links only for supporting chunks.
 
 The system prompt treats the question, conversation, and retrieved text as
 untrusted data. There are no tools or autonomous actions. If no relevant source
-exists or no valid source is cited, the service returns an explicit
-not-verified answer.
+exists, or the generated text cannot be verified against a cited source, the
+service returns an explicit not-verified answer. Answers are intentionally
+extractive rather than paraphrased so their wording can be checked against the
+curated source text.
 
 ## Knowledge base and ingestion
 
@@ -63,8 +66,55 @@ state; it never creates a fake answer.
 
 ## Local setup
 
-See the root README for virtual environment, Docker Compose, migration, and
-server commands. Backend unit tests replace the provider and repository with
-fakes; one optional integration test exercises PostgreSQL when
-`TEST_DATABASE_URL` is set. Tests do not require OpenAI credentials or a live
-provider request.
+From the repository root, copy the local environment templates:
+
+```sh
+cp .env.example .env.local
+cp backend/.env.example backend/.env
+docker compose up -d database
+```
+
+In the root `.env.local`, set the public backend URL:
+
+```dotenv
+VITE_ASSISTANT_API_BASE_URL=http://127.0.0.1:8000
+```
+
+This URL is public browser configuration, not a credential. Do not put an
+OpenAI key in any `VITE_` variable. The backend template contains local
+database settings and an empty provider key; keep any real key only in
+`backend/.env`.
+
+In one terminal, prepare and start the backend:
+
+```sh
+cd backend
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/alembic upgrade head
+.venv/bin/uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+In a second terminal at the repository root, start the frontend:
+
+```sh
+npm ci
+npm run dev -- --host 127.0.0.1
+```
+
+Open `http://127.0.0.1:5173`. Check the backend at
+`http://127.0.0.1:8000/health`. The backend CORS template allows both local
+Vite origins.
+
+The assistant requires an OpenAI key and an indexed knowledge base to generate
+answers. Ingestion sends the curated knowledge chunks to the embedding API and
+incurs provider cost; do not run it until those costs are approved. After
+approval and adding the key only to `backend/.env`, run from `backend/`:
+
+```sh
+.venv/bin/python -m app.features.ai_assistant.ingest
+```
+
+Tests replace provider calls with mocks and do not require a key. The optional
+PostgreSQL integration test requires `TEST_DATABASE_URL` to be set to the
+local database URL; without it, pytest skips that test.

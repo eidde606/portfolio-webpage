@@ -82,17 +82,24 @@ class AssistantService:
         )
 
         chunks_by_id = {chunk.id: chunk for chunk in relevant_chunks}
+        answer_text = generated.answer.strip()
+        supporting_chunks = [
+            chunks_by_id[source_id]
+            for source_id in generated.source_ids
+            if source_id in chunks_by_id
+            and answer_text
+            and answer_text in chunks_by_id[source_id].content
+        ]
+        if not supporting_chunks:
+            return AssistantAnswer(answer=NO_ANSWER, sources=[])
+
         cited_sources: list[SourceReference] = []
         seen_paths: set[str] = set()
-        for source_id in generated.source_ids:
-            chunk = chunks_by_id.get(source_id)
-            if chunk and chunk.path not in seen_paths:
+        for chunk in supporting_chunks:
+            if chunk.path not in seen_paths:
                 cited_sources.append(
                     SourceReference(title=chunk.title, path=chunk.path)
                 )
                 seen_paths.add(chunk.path)
 
-        if not cited_sources:
-            return AssistantAnswer(answer=NO_ANSWER, sources=[])
-
-        return AssistantAnswer(answer=generated.answer, sources=cited_sources)
+        return AssistantAnswer(answer=answer_text, sources=cited_sources)

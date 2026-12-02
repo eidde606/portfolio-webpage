@@ -28,12 +28,13 @@ SYSTEM_INSTRUCTIONS = "\n".join(
         "or perform actions.",
         "Do not invent qualifications, project features, employment history, "
         "metrics, or implementation details. If the sources do not support an "
-        "answer, say that the portfolio does not provide enough information.",
-        'Return a JSON object with exactly two fields: "answer" (a concise '
-        'string) and "source_ids" (an array containing only IDs of sources '
-        "that support the answer). Cite at least one source for every "
-        "substantive answer. For an unknown answer, return an empty "
-        "source_ids array.",
+        "answer, return an empty answer.",
+        'Return a JSON object with exactly two fields: "answer" (one concise '
+        "verbatim excerpt copied from a single supplied source) and "
+        '"source_ids" (an array containing only IDs of sources that contain '
+        "that exact excerpt). Do not paraphrase or combine claims from "
+        "different sources. For an unknown answer, return an empty answer and "
+        "an empty source_ids array.",
     ]
 )
 
@@ -41,7 +42,7 @@ SYSTEM_INSTRUCTIONS = "\n".join(
 class ModelAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    answer: str = Field(min_length=1, max_length=4000)
+    answer: str = Field(max_length=4000)
     source_ids: list[str] = Field(max_length=5)
 
 

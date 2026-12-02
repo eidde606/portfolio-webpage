@@ -51,10 +51,14 @@ class FakeRepository:
 
 class FakeProvider:
     def __init__(
-        self, source_ids: list[str] | None = None, is_configured: bool = True
+        self,
+        source_ids: list[str] | None = None,
+        is_configured: bool = True,
+        answer: str = "The project is in development.",
     ) -> None:
         self.source_ids = source_ids or []
         self.is_configured = is_configured
+        self.answer = answer
         self.embedding_calls = 0
         self.generation_calls = 0
 
@@ -71,7 +75,7 @@ class FakeProvider:
     ) -> GeneratedAnswer:
         self.generation_calls += 1
         return GeneratedAnswer(
-            answer="The project is in development.",
+            answer=self.answer,
             source_ids=self.source_ids,
             prompt_tokens=30,
             completion_tokens=8,
@@ -84,7 +88,7 @@ def make_chunk(identifier: str = "chunk-1", similarity: float = 0.9) -> Retrieve
         source="projects/example.md",
         title="Example project",
         path="/projects/example",
-        content="This project is in development.",
+        content="The project is in development.",
         similarity=similarity,
     )
 
@@ -129,6 +133,35 @@ def test_no_relevant_sources_returns_an_explicit_unknown_without_generation() ->
 def test_uncited_generation_is_replaced_with_an_explicit_unknown() -> None:
     repository = FakeRepository([make_chunk()])
     provider = FakeProvider(source_ids=["not-a-retrieved-source"])
+    service = AssistantService(repository, provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(question="What is the status?"), "127.0.0.1"
+    )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+
+
+def test_valid_source_with_unsupported_claim_is_replaced_with_unknown() -> None:
+    repository = FakeRepository([make_chunk()])
+    provider = FakeProvider(
+        source_ids=["chunk-1"],
+        answer="The project serves thousands of customers.",
+    )
+    service = AssistantService(repository, provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(question="What is the status?"), "127.0.0.1"
+    )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+
+
+def test_empty_generation_returns_not_verified_answer() -> None:
+    repository = FakeRepository([make_chunk()])
+    provider = FakeProvider(source_ids=[], answer="")
     service = AssistantService(repository, provider, make_settings())
 
     answer = service.answer(

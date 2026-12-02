@@ -16,10 +16,11 @@ npm ci
 npm run dev
 ```
 
-The site runs at `http://localhost:5173`. Copy `.env.example` to `.env` only
-when configuring an optional public site origin or a separately hosted
-assistant API. `VITE_` variables are included in browser code and must never
-contain secrets.
+The site runs at `http://localhost:5173`. Copy `.env.example` to `.env.local`
+when configuring an optional public site origin or assistant API URL.
+`VITE_` variables are included in browser code and must never contain secrets.
+See the [AI assistant local setup](docs/ai-assistant.md#local-setup) to run the
+frontend with the local FastAPI backend.
 
 ## Backend development
 

@@ -3,6 +3,7 @@ dist
 build
 coverage
 package-lock.json
+/.pytest_cache
 backend/.venv
 backend/.pytest_cache
 backend/.ruff_cache
