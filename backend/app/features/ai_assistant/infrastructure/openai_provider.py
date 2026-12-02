@@ -58,7 +58,7 @@ class OpenAIProvider:
             OpenAI(
                 api_key=api_key,
                 timeout=settings.request_timeout_seconds,
-                max_retries=1,
+                max_retries=0,
             )
             if api_key
             else None

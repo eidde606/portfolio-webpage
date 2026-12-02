@@ -23,6 +23,19 @@ def make_provider(client: object) -> OpenAIProvider:
     return provider
 
 
+def test_configured_provider_disables_automatic_retries() -> None:
+    provider = OpenAIProvider(
+        Settings(
+            _env_file=None,
+            openai_api_key=SecretStr("test-key"),
+            rate_limit_hash_secret=SecretStr("test-secret-value"),
+        )
+    )
+
+    assert provider.client is not None
+    assert provider.client.max_retries == 0
+
+
 def test_embedding_uses_configured_model_and_tracks_tokens() -> None:
     create_embedding = Mock(
         return_value=SimpleNamespace(

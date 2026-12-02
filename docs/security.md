@@ -29,7 +29,7 @@
   no tools, shell, private-file, or database access.
 - The assistant only retrieves curated public Markdown, checks similarity,
   validates structured output, and only returns citations for retrieved chunks.
-- Provider timeouts, one bounded SDK retry, and generic failure responses
+- Provider timeouts, disabled SDK retries, and generic failure responses
   prevent credentials and provider error details from reaching the browser.
 - CORS origins are explicit; production settings reject wildcard origins and
   require a unique rate-limit hashing secret.

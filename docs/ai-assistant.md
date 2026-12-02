@@ -63,9 +63,10 @@ Daily quotas reset at UTC midnight. Values are bounded in backend settings.
 For production, also configure an OpenAI-side usage budget and explicit
 `CORS_ALLOWED_ORIGINS`.
 
-The API client has a 20-second request timeout and one bounded retry. The
-frontend has its own request timeout and displays a real unavailable/error
-state; it never creates a fake answer.
+The API client has a 20-second request timeout and automatic retries disabled
+to avoid unexpected duplicate paid requests. The frontend has its own request
+timeout and displays a real unavailable/error state; it never creates a fake
+answer.
 
 ## Evaluation dataset
 
