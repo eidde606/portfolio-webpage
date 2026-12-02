@@ -10,6 +10,7 @@ from app.features.ai_assistant.application.contracts import (
     AssistantProviderUnavailable,
     EmbeddedText,
     GeneratedAnswer,
+    GroundingEvidence,
     RetrievedChunk,
     UsageLimitExceeded,
 )
@@ -18,7 +19,7 @@ from app.features.ai_assistant.chunking import (
     load_markdown_document,
     split_into_chunks,
 )
-from app.features.ai_assistant.schemas import AssistantQuestion
+from app.features.ai_assistant.schemas import AssistantQuestion, ConversationMessage
 
 
 class FakeRepository:
@@ -42,7 +43,9 @@ class FakeRepository:
         self.reservations.append((usage_date, client_hash))
         return self.allow_request
 
-    def retrieve(self, embedding: list[float], limit: int) -> list[RetrievedChunk]:
+    def retrieve(
+        self, embedding: list[float], limit: int, embedding_model: str
+    ) -> list[RetrievedChunk]:
         return self.chunks[:limit]
 
     def record_usage(
@@ -61,15 +64,20 @@ class FakeProvider:
         source_ids: list[str] | None = None,
         is_configured: bool = True,
         answer: str = "The project is in development.",
+        evidence: list[GroundingEvidence] | None = None,
     ) -> None:
         self.source_ids = source_ids or []
         self.is_configured = is_configured
         self.answer = answer
+        self.evidence = evidence
         self.embedding_calls = 0
         self.generation_calls = 0
+        self.embedded_texts = []
+        self.generated_conversations = []
 
     def embed(self, text: str) -> EmbeddedText:
         self.embedding_calls += 1
+        self.embedded_texts.append(text)
         return EmbeddedText(vector=[0.1, 0.2], prompt_tokens=4)
 
     def generate(
@@ -80,9 +88,22 @@ class FakeProvider:
         max_output_tokens: int,
     ) -> GeneratedAnswer:
         self.generation_calls += 1
+        self.generated_conversations.append(conversation)
+        evidence = self.evidence
+        if evidence is None:
+            chunks_by_id = {chunk.id: chunk for chunk in context}
+            evidence = [
+                GroundingEvidence(
+                    source_id=source_id,
+                    quote=chunks_by_id[source_id].content[:1000],
+                )
+                for source_id in self.source_ids
+                if source_id in chunks_by_id
+            ]
         return GeneratedAnswer(
             answer=self.answer,
             source_ids=self.source_ids,
+            evidence=evidence,
             prompt_tokens=30,
             completion_tokens=8,
         )
@@ -183,7 +204,7 @@ def test_valid_source_with_unsupported_claim_logs_fallback_reason(
 
     assert answer.answer == NO_ANSWER
     assert answer.sources == []
-    assert "reason=answer_not_verbatim_in_cited_source" in caplog.text
+    assert "reason=answer_not_supported_by_cited_sources" in caplog.text
     assert provider.answer not in caplog.text
 
 
@@ -218,6 +239,224 @@ def test_verbatim_answer_allows_markdown_line_wraps() -> None:
 
     assert answer.answer == answer_text
     assert answer.sources[0].path == "/projects/ai-marketing-studio"
+
+
+def test_faithful_paraphrase_is_accepted_with_a_valid_citation() -> None:
+    repository = FakeRepository(
+        [
+            make_chunk(
+                content=(
+                    "AI Marketing Studio's stated architecture direction is a "
+                    "feature-first modular monolith."
+                )
+            )
+        ]
+    )
+    provider = FakeProvider(
+        source_ids=["chunk-1"],
+        answer=(
+            "AI Marketing Studio is planned as a modular monolith organized by feature."
+        ),
+    )
+    service = AssistantService(repository, provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(question="What architecture is planned?"), "127.0.0.1"
+    )
+
+    assert answer.answer == provider.answer
+    assert answer.sources[0].path == "/projects/example"
+
+
+def test_answer_is_rejected_when_citation_evidence_is_not_from_its_source() -> None:
+    repository = FakeRepository([make_chunk()])
+    provider = FakeProvider(
+        source_ids=["chunk-1"],
+        answer="The project is in development.",
+        evidence=[
+            GroundingEvidence(
+                source_id="chunk-1", quote="The project generated 100 customers."
+            )
+        ],
+    )
+    service = AssistantService(repository, provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(question="What is the status?"), "127.0.0.1"
+    )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+
+
+def test_spanish_paraphrase_is_accepted_when_grounded_in_english_source() -> None:
+    repository = FakeRepository(
+        [
+            make_chunk(
+                content=(
+                    "SmartDesk AI is an AI-enabled support-ticketing project "
+                    "currently in development."
+                )
+            )
+        ]
+    )
+    provider = FakeProvider(
+        source_ids=["chunk-1"],
+        answer="SmartDesk AI sigue en desarrollo.",
+    )
+    service = AssistantService(repository, provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(question="¿SmartDesk AI está terminado?"), "127.0.0.1"
+    )
+
+    assert answer.answer == provider.answer
+    assert answer.sources[0].path == "/projects/example"
+
+
+def test_synthesis_cites_each_supporting_source() -> None:
+    first_chunk = make_chunk(
+        content="AI Marketing Studio is intended to help small businesses."
+    )
+    second_chunk = RetrievedChunk(
+        id="chunk-2",
+        source="technical-expertise.md",
+        title="Technical expertise",
+        path="/expertise",
+        content="The stated direction is a feature-first modular monolith.",
+        similarity=0.88,
+    )
+    repository = FakeRepository([first_chunk, second_chunk])
+    provider = FakeProvider(
+        source_ids=["chunk-1", "chunk-2"],
+        answer=(
+            "AI Marketing Studio is intended for small businesses and is "
+            "planned as a feature-first modular monolith."
+        ),
+    )
+    service = AssistantService(repository, provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(question="What is the project and its architecture?"),
+        "127.0.0.1",
+    )
+
+    assert answer.answer == provider.answer
+    assert [source.path for source in answer.sources] == [
+        "/projects/example",
+        "/expertise",
+    ]
+
+
+def test_paraphrase_with_unsupported_numeric_claim_is_rejected() -> None:
+    repository = FakeRepository([make_chunk(content="The project is in development.")])
+    provider = FakeProvider(
+        source_ids=["chunk-1"],
+        answer="The project is in development and has 100 customers.",
+    )
+    service = AssistantService(repository, provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(question="What is the status?"), "127.0.0.1"
+    )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+
+
+def test_spelled_out_unsupported_numbers_are_rejected() -> None:
+    repository = FakeRepository([make_chunk(content="The project is in development.")])
+    provider = FakeProvider(
+        source_ids=["chunk-1"],
+        answer="The project serves five customers.",
+    )
+    service = AssistantService(repository, provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(question="What is the status?"), "127.0.0.1"
+    )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+
+
+def test_answer_cannot_reverse_an_explicitly_unclaimed_experience_fact() -> None:
+    source = (
+        "Eddie has personal and freelance software development projects. "
+        "This portfolio does not claim a specific number of years in a software "
+        "engineering job, employer, client outcome, or professional certification."
+    )
+    repository = FakeRepository([make_chunk(content=source)])
+    provider = FakeProvider(
+        source_ids=["chunk-1"],
+        answer="Eddie has years of software engineering experience.",
+    )
+    service = AssistantService(repository, provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(question="How many years of experience?"), "127.0.0.1"
+    )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+
+
+def test_follow_up_retrieval_query_uses_bounded_prior_context() -> None:
+    repository = FakeRepository([make_chunk()])
+    provider = FakeProvider(source_ids=["chunk-1"])
+    service = AssistantService(repository, provider, make_settings())
+    question = AssistantQuestion(
+        question="What about its architecture?",
+        conversation=[
+            {"role": "user", "content": "What is AI Marketing Studio?"},
+            {
+                "role": "assistant",
+                "content": "It is planned as a feature-first modular monolith.",
+            },
+        ],
+    )
+
+    answer = service.answer(question, "127.0.0.1")
+
+    assert answer.answer == "The project is in development."
+    assert "What is AI Marketing Studio?" in provider.embedded_texts[0]
+    assert "feature-first modular monolith" in provider.embedded_texts[0]
+    assert provider.embedding_calls == 1
+    assert provider.generation_calls == 1
+    assert len(provider.generated_conversations[0]) == 2
+
+
+def test_spanish_follow_up_retrieval_query_uses_conversation_topic() -> None:
+    conversation = [
+        ConversationMessage(role="user", content="¿Qué es AI Marketing Studio?"),
+        ConversationMessage(
+            role="assistant", content="Es un producto de marketing con IA."
+        ),
+    ]
+
+    query = AssistantService._retrieval_query("¿Y su arquitectura?", conversation)
+
+    assert "¿Qué es AI Marketing Studio?" in query
+    assert "producto de marketing" in query
+
+
+def test_conversation_history_is_bounded_by_message_count_and_characters() -> None:
+    conversation = [
+        ConversationMessage(role="user", content=f"message {index}")
+        for index in range(8)
+    ]
+
+    bounded = AssistantService._bounded_conversation(conversation)
+
+    assert len(bounded) == 6
+    assert sum(len(message.content) for message in bounded) <= 2400
+    assert bounded[-1].content.startswith("message 7")
+    long_history = [
+        ConversationMessage(role="user", content=f"message {index} " + ("x" * 800))
+        for index in range(8)
+    ]
+    bounded_long_history = AssistantService._bounded_conversation(long_history)
+    assert sum(len(message.content) for message in bounded_long_history) <= 2400
 
 
 @pytest.mark.parametrize(

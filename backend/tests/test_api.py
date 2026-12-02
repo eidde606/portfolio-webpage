@@ -1,4 +1,5 @@
 import asyncio
+import logging
 
 from httpx import ASGITransport, AsyncClient
 
@@ -12,6 +13,12 @@ class FakeAssistantService:
             "answer": "The project is in development.",
             "sources": [{"title": "Project overview", "path": "/projects/example"}],
         }
+
+
+def test_retrieval_diagnostics_are_enabled_at_info_level() -> None:
+    logger = logging.getLogger("app.features.ai_assistant.application.service")
+
+    assert logger.isEnabledFor(logging.INFO)
 
 
 def test_assistant_route_returns_a_validated_answer_and_source() -> None:

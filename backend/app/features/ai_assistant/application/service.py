@@ -1,6 +1,7 @@
 import hmac
 import logging
 import re
+import unicodedata
 from datetime import UTC, datetime
 from hashlib import sha256
 
@@ -9,11 +10,13 @@ from app.features.ai_assistant.application.contracts import (
     AssistantProvider,
     AssistantProviderUnavailable,
     AssistantRepository,
+    RetrievedChunk,
     UsageLimitExceeded,
 )
 from app.features.ai_assistant.schemas import (
     AssistantAnswer,
     AssistantQuestion,
+    ConversationMessage,
     SourceReference,
 )
 
@@ -35,6 +38,94 @@ _SPANISH_GREETINGS = {
     "buenas tardes",
     "buenas noches",
 }
+_FOLLOW_UP_PATTERN = re.compile(
+    r"\b(?:it|its|they|them|their|this|that|these|those|he|his|she|her|there|"
+    r"also|and|what about|how about|why|what else|tell me more|"
+    r"can you explain|could you explain|su|sus|lo|la|los|las|este|esta|eso|"
+    r"esa|ellos|ellas|tambien|también|qué pasa con|qué hay de)\b",
+    re.IGNORECASE,
+)
+_GROUNDING_STOP_WORDS = {
+    "a",
+    "about",
+    "an",
+    "and",
+    "are",
+    "as",
+    "at",
+    "al",
+    "be",
+    "by",
+    "con",
+    "de",
+    "del",
+    "does",
+    "el",
+    "en",
+    "es",
+    "esta",
+    "este",
+    "for",
+    "from",
+    "has",
+    "have",
+    "how",
+    "in",
+    "is",
+    "it",
+    "la",
+    "las",
+    "lo",
+    "los",
+    "of",
+    "on",
+    "or",
+    "para",
+    "por",
+    "que",
+    "sigue",
+    "that",
+    "the",
+    "their",
+    "this",
+    "to",
+    "un",
+    "una",
+    "was",
+    "what",
+    "which",
+    "with",
+    "y",
+}
+_GROUNDING_TRANSLATIONS = {
+    "arquitectura": "architecture",
+    "completada": "completed",
+    "completado": "completed",
+    "desarrollo": "development",
+    "empresas": "businesses",
+    "especializacion": "specialization",
+    "ingenieria": "engineering",
+    "maestria": "master",
+    "monolito": "monolith",
+    "noviembre": "november",
+    "pequenas": "small",
+    "planificar": "plan",
+    "proyecto": "project",
+    "proyectos": "projects",
+    "publicar": "publish",
+    "tecnologia": "technology",
+    "tecnologias": "technologies",
+}
+_NUMBER_WORDS = re.compile(
+    r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|"
+    r"eighteen|nineteen|twenty|hundred|thousand|million|billion|"
+    r"uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|"
+    r"cien|mil|millon|millones)\b"
+)
+MAX_CONVERSATION_MESSAGES = 6
+MAX_CONVERSATION_CHARACTERS = 2400
+MIN_GROUNDING_TERM_COVERAGE = 0.45
 
 
 class AssistantService:
@@ -76,13 +167,17 @@ class AssistantService:
             logger.info("Assistant handled a greeting without retrieval.")
             return AssistantAnswer(answer=greeting, sources=[])
 
-        embedded_question = self.provider.embed(question.question)
+        conversation = self._bounded_conversation(question.conversation)
+        retrieval_query = self._retrieval_query(question.question, conversation)
+        embedded_question = self.provider.embed(retrieval_query)
         self.repository.record_usage(
             usage_date, client_hash, embedded_question.prompt_tokens, 0
         )
 
         retrieved_chunks = self.repository.retrieve(
-            embedded_question.vector, self.settings.retrieval_limit
+            embedded_question.vector,
+            self.settings.retrieval_limit,
+            self.settings.embedding_model,
         )
         relevant_chunks = [
             chunk
@@ -108,7 +203,7 @@ class AssistantService:
 
         generated = self.provider.generate(
             question.question,
-            question.conversation,
+            conversation,
             relevant_chunks,
             self.settings.max_output_tokens,
         )
@@ -121,25 +216,45 @@ class AssistantService:
 
         chunks_by_id = {chunk.id: chunk for chunk in relevant_chunks}
         answer_text = generated.answer.strip()
-        normalized_answer = " ".join(answer_text.split())
+        cited_ids = list(dict.fromkeys(generated.source_ids))
+        evidence_by_id: dict[str, list[str]] = {}
+        invalid_evidence = False
+        cited_id_set = set(cited_ids)
+        for evidence in generated.evidence:
+            chunk = chunks_by_id.get(evidence.source_id)
+            quote = evidence.quote.strip()
+            if (
+                chunk is None
+                or evidence.source_id not in cited_id_set
+                or not self._is_verbatim_evidence(quote, chunk.content)
+            ):
+                invalid_evidence = True
+                continue
+            evidence_by_id.setdefault(evidence.source_id, []).append(quote)
+
         supporting_chunks = [
             chunks_by_id[source_id]
-            for source_id in generated.source_ids
-            if source_id in chunks_by_id
-            and normalized_answer
-            and normalized_answer in " ".join(chunks_by_id[source_id].content.split())
+            for source_id in cited_ids
+            if source_id in chunks_by_id and evidence_by_id.get(source_id)
         ]
-        if not supporting_chunks:
+        has_evidence_for_every_citation = (
+            bool(cited_ids)
+            and len(supporting_chunks) == len(cited_ids)
+            and not invalid_evidence
+        )
+        if not has_evidence_for_every_citation or not self._is_grounded(
+            answer_text, supporting_chunks, evidence_by_id
+        ):
             if not answer_text:
                 reason = "empty_generated_answer"
             elif not generated.source_ids:
                 reason = "missing_citations"
-            elif not any(
-                source_id in chunks_by_id for source_id in generated.source_ids
-            ):
+            elif not supporting_chunks:
                 reason = "no_retrieved_source_cited"
+            elif not has_evidence_for_every_citation:
+                reason = "missing_or_invalid_source_evidence"
             else:
-                reason = "answer_not_verbatim_in_cited_source"
+                reason = "answer_not_supported_by_cited_sources"
             logger.info(
                 "Assistant fallback: reason=%s retrieved_chunks=%d "
                 "relevant_chunks=%d generated_citations=%d",
@@ -160,6 +275,121 @@ class AssistantService:
                 seen_paths.add(chunk.path)
 
         return AssistantAnswer(answer=answer_text, sources=cited_sources)
+
+    @staticmethod
+    def _bounded_conversation(
+        conversation: list[ConversationMessage],
+    ) -> list[ConversationMessage]:
+        bounded: list[ConversationMessage] = []
+        remaining_characters = MAX_CONVERSATION_CHARACTERS
+        for message in reversed(conversation[-MAX_CONVERSATION_MESSAGES:]):
+            if remaining_characters <= 0:
+                break
+            content = message.content[:remaining_characters]
+            bounded.append(ConversationMessage(role=message.role, content=content))
+            remaining_characters -= len(content)
+        return list(reversed(bounded))
+
+    @staticmethod
+    def _retrieval_query(question: str, conversation: list[ConversationMessage]) -> str:
+        if not conversation or not _FOLLOW_UP_PATTERN.search(question):
+            return question
+
+        prior_question = next(
+            (
+                message.content
+                for message in reversed(conversation)
+                if message.role == "user"
+            ),
+            None,
+        )
+        if not prior_question:
+            return question
+        prior_answer = next(
+            (
+                message.content
+                for message in reversed(conversation)
+                if message.role == "assistant"
+            ),
+            None,
+        )
+        context = f"Related conversation topic: {prior_question[:300]}"
+        if prior_answer:
+            context += f"\nPrior answer: {prior_answer[:300]}"
+        return f"{question}\n{context}"
+
+    @staticmethod
+    def _is_grounded(
+        answer: str,
+        cited_chunks: list[RetrievedChunk],
+        evidence_by_id: dict[str, list[str]],
+    ) -> bool:
+        if not answer:
+            return False
+
+        source_text = " ".join(chunk.content for chunk in cited_chunks).casefold()
+        evidence_text = " ".join(
+            quote
+            for chunk in cited_chunks
+            for quote in evidence_by_id.get(chunk.id, [])
+        )
+        answer_terms = AssistantService._grounding_terms(answer)
+        source_terms = AssistantService._grounding_terms(evidence_text)
+        if not answer_terms:
+            return False
+
+        coverage = len(answer_terms & source_terms) / len(answer_terms)
+        normalized_evidence = (
+            unicodedata.normalize("NFKD", evidence_text.casefold())
+            .encode("ascii", "ignore")
+            .decode("ascii")
+        )
+        numeric_anchors = re.findall(
+            r"\b\d+(?:[.,]\d+)*(?:%|[a-z]+)?\b", answer.casefold()
+        )
+        normalized_answer = (
+            unicodedata.normalize("NFKD", answer.casefold())
+            .encode("ascii", "ignore")
+            .decode("ascii")
+        )
+        numeric_anchors.extend(_NUMBER_WORDS.findall(normalized_answer))
+        acronym_anchors = re.findall(r"\b[A-Z][A-Z0-9]{1,}\b", answer)
+        anchors_supported = all(
+            anchor.casefold() in normalized_evidence
+            for anchor in numeric_anchors + acronym_anchors
+        )
+        contradicts_explicitly_missing_experience = (
+            re.search(r"\bdoes not claim a specific number of years\b", source_text)
+            and re.search(r"\byears?\b", answer.casefold())
+            and not re.search(
+                r"\b(?:does not claim|doesn't claim|no specific number)\b",
+                answer.casefold(),
+            )
+        )
+        return (
+            coverage >= MIN_GROUNDING_TERM_COVERAGE
+            and anchors_supported
+            and not contradicts_explicitly_missing_experience
+        )
+
+    @staticmethod
+    def _is_verbatim_evidence(quote: str, source: str) -> bool:
+        normalized_quote = " ".join(quote.split())
+        normalized_source = " ".join(source.split())
+        return bool(normalized_quote) and normalized_quote in normalized_source
+
+    @staticmethod
+    def _grounding_terms(text: str) -> set[str]:
+        normalized = (
+            unicodedata.normalize("NFKD", text.casefold())
+            .encode("ascii", "ignore")
+            .decode("ascii")
+        )
+        return {
+            _GROUNDING_TRANSLATIONS.get(term, term)
+            for term in re.findall(r"[a-z0-9]+", normalized)
+            if term not in _GROUNDING_STOP_WORDS
+        }
 
     @staticmethod
     def _greeting_response(question: str) -> str | None:

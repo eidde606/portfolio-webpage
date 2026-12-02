@@ -23,6 +23,7 @@ def test_postgres_vector_search_and_daily_usage_limits() -> None:
     chunk_id = uuid4().hex
     orthogonal_chunk_id = uuid4().hex
     client_hash = uuid4().hex
+    embedding_model = f"integration-test-{uuid4().hex}"
     embedding = [1.0] + [0.0] * 1535
     orthogonal_embedding = [0.0, 1.0] + [0.0] * 1534
 
@@ -36,6 +37,7 @@ def test_postgres_vector_search_and_daily_usage_limits() -> None:
                         title="Integration test document",
                         path="/projects/integration-test",
                         content="A verified integration test chunk.",
+                        embedding_model=embedding_model,
                         embedding=embedding,
                     ),
                     KnowledgeChunk(
@@ -44,6 +46,7 @@ def test_postgres_vector_search_and_daily_usage_limits() -> None:
                         title="Orthogonal integration test document",
                         path="/projects/orthogonal-integration-test",
                         content="An orthogonal integration test chunk.",
+                        embedding_model=embedding_model,
                         embedding=orthogonal_embedding,
                     ),
                 ]
@@ -51,12 +54,18 @@ def test_postgres_vector_search_and_daily_usage_limits() -> None:
             session.commit()
 
             repository = SqlAssistantRepository(session)
-            retrieved = repository.retrieve(embedding, limit=2)
+            retrieved = repository.retrieve(
+                embedding, limit=2, embedding_model=embedding_model
+            )
 
             assert retrieved[0].id == chunk_id
             assert retrieved[0].similarity == pytest.approx(1.0)
             assert retrieved[1].id == orthogonal_chunk_id
             assert retrieved[1].similarity == pytest.approx(0.0)
+            assert (
+                repository.retrieve(embedding, limit=2, embedding_model="another-model")
+                == []
+            )
 
             assert repository.reserve_request(
                 TEST_USAGE_DATE, client_hash, client_limit=1, total_limit=1

@@ -56,10 +56,13 @@ class SqlAssistantRepository:
         )
         return self.session.execute(statement).scalar_one_or_none() is not None
 
-    def retrieve(self, embedding: list[float], limit: int) -> list[RetrievedChunk]:
+    def retrieve(
+        self, embedding: list[float], limit: int, embedding_model: str
+    ) -> list[RetrievedChunk]:
         distance = KnowledgeChunk.embedding.cosine_distance(embedding)
         statement = (
             select(KnowledgeChunk, distance.label("distance"))
+            .where(KnowledgeChunk.embedding_model == embedding_model)
             .order_by(distance)
             .limit(limit)
         )
@@ -103,7 +106,10 @@ class SqlAssistantRepository:
         self.session.commit()
 
     def replace_all_chunks(
-        self, chunks: list[KnowledgeChunkData], embeddings: list[list[float]]
+        self,
+        chunks: list[KnowledgeChunkData],
+        embeddings: list[list[float]],
+        embedding_model: str,
     ) -> None:
         if len(chunks) != len(embeddings):
             raise ValueError("Each knowledge chunk must have one embedding.")
@@ -120,6 +126,7 @@ class SqlAssistantRepository:
                         title=chunk.title,
                         path=chunk.path,
                         content=chunk.content,
+                        embedding_model=embedding_model,
                         embedding=embedding,
                     )
                     for chunk, embedding in zip(chunks, embeddings, strict=True)

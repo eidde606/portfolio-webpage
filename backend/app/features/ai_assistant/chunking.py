@@ -39,32 +39,69 @@ def load_markdown_document(source: str, content: str, path: str) -> KnowledgeDoc
 def split_into_chunks(document: KnowledgeDocument) -> list[KnowledgeChunkData]:
     paragraphs = re.split(r"\n\s*\n", document.content)
     chunks: list[str] = []
-    current = ""
+    headings: dict[int, str] = {}
+    section_paragraphs: list[str] = []
+
+    def flush_section() -> None:
+        if not section_paragraphs:
+            return
+
+        prefix = "\n\n".join(headings.values())
+        available = MAX_CHUNK_CHARACTERS - len(prefix) - (2 if prefix else 0)
+        current = ""
+
+        def flush_chunk() -> None:
+            nonlocal current
+            if current:
+                chunks.append(f"{prefix}\n\n{current}" if prefix else current)
+                current = ""
+
+        for paragraph in section_paragraphs:
+            sentences = re.split(r"(?<=[.!?])\s+", paragraph)
+            for sentence in sentences:
+                while len(sentence) > available:
+                    split_at = sentence.rfind(" ", 0, available + 1)
+                    if split_at <= 0:
+                        split_at = available
+                    piece, sentence = (
+                        sentence[:split_at].strip(),
+                        sentence[split_at:].strip(),
+                    )
+                    if current:
+                        flush_chunk()
+                    current = piece
+                    flush_chunk()
+
+                combined = f"{current}\n\n{sentence}" if current else sentence
+                if len(combined) > available and current:
+                    flush_chunk()
+                    current = sentence
+                else:
+                    current = combined
+
+        flush_chunk()
+        section_paragraphs.clear()
 
     for paragraph in paragraphs:
         paragraph = paragraph.strip()
         if not paragraph:
             continue
 
-        if len(paragraph) > MAX_CHUNK_CHARACTERS:
-            if current:
-                chunks.append(current)
-                current = ""
-            chunks.extend(
-                paragraph[index : index + MAX_CHUNK_CHARACTERS]
-                for index in range(0, len(paragraph), MAX_CHUNK_CHARACTERS)
-            )
+        heading = re.match(r"^(#{1,6})\s+(.+)$", paragraph)
+        if heading:
+            flush_section()
+            level = len(heading.group(1))
+            headings = {
+                current_level: text
+                for current_level, text in headings.items()
+                if current_level < level
+            }
+            headings[level] = paragraph
             continue
 
-        combined = f"{current}\n\n{paragraph}" if current else paragraph
-        if len(combined) > MAX_CHUNK_CHARACTERS and current:
-            chunks.append(current)
-            current = paragraph
-        else:
-            current = combined
+        section_paragraphs.append(paragraph)
 
-    if current:
-        chunks.append(current)
+    flush_section()
 
     return [
         KnowledgeChunkData(
