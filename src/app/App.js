@@ -4,9 +4,10 @@ import {
   BrowserRouter as Router,
   useLocation,
 } from "react-router-dom";
-import withRouter from "../hooks/withRouter";
+import withRouter from "../shared/hooks/withRouter";
+import AppProviders from "./providers/AppProviders";
 import AppRoutes from "./routes";
-import Headermain from "../header";
+import SiteHeader from "./layouts/SiteHeader";
 import "./App.css";
 
 function _ScrollToTop(props) {
@@ -20,11 +21,13 @@ const ScrollToTop = withRouter(_ScrollToTop);
 
 export default function App() {
   return (
-    <Router basename={process.env.PUBLIC_URL}>
-      <ScrollToTop>
-        <Headermain />
-        <AppRoutes />
-      </ScrollToTop>
-    </Router>
+    <AppProviders>
+      <Router basename={process.env.PUBLIC_URL}>
+        <ScrollToTop>
+          <SiteHeader />
+          <AppRoutes />
+        </ScrollToTop>
+      </Router>
+    </AppProviders>
   );
 }

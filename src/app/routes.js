@@ -1,14 +1,15 @@
 import { Route, Routes } from "react-router-dom";
 import { CSSTransition, TransitionGroup } from "react-transition-group";
-import { Socialicons } from "../components/socialicons";
-import withRouter from "../hooks/withRouter";
-import { About } from "../pages/about";
-// import Chat from "../pages/chat/Chat";
-import AIChat from "../pages/ai/AIChat";
-import { ContactUs } from "../pages/contact";
-import { Home } from "../pages/home";
-import { Portfolio } from "../pages/portfolio";
-import Resume from "../pages/resume/resume";
+import { SocialIcons } from "../shared/components/SocialIcons";
+import withRouter from "../shared/hooks/withRouter";
+import { assistantUrl } from "../features/ai/infrastructure/assistantConfiguration";
+import { AboutPage } from "../features/about/presentation/AboutPage";
+import { ContactPage } from "../features/contact/presentation/ContactPage";
+import { sendContactMessage } from "../features/contact/infrastructure/emailJsAdapter";
+import { HomePage } from "../features/home/presentation/HomePage";
+import { PortfolioPage } from "../features/portfolio/presentation/PortfolioPage";
+import ResumePage from "../features/resume/presentation/ResumePage";
+import AssistantPage from "../features/ai/presentation/AssistantPage";
 
 const AnimatedRoutes = withRouter(({ location }) => (
   <TransitionGroup>
@@ -22,14 +23,19 @@ const AnimatedRoutes = withRouter(({ location }) => (
       unmountOnExit
     >
       <Routes location={location}>
-        <Route exact path="/" element={<Home />} />
-        <Route path="/about" element={<About />} />
-        <Route path="/portfolio" element={<Portfolio />} />
-        <Route path="/contact" element={<ContactUs />} />
-        {/* <Route path="/chat" element={<Chat />} /> */}
-        <Route path="/resume" element={<Resume />} />
-        <Route path="/ai" element={<AIChat />} />
-        <Route path="*" element={<Home />} />
+        <Route path="/" element={<HomePage />} />
+        <Route path="/about" element={<AboutPage />} />
+        <Route path="/portfolio" element={<PortfolioPage />} />
+        <Route
+          path="/contact"
+          element={<ContactPage sendMessage={sendContactMessage} />}
+        />
+        <Route path="/resume" element={<ResumePage />} />
+        <Route
+          path="/ai"
+          element={<AssistantPage assistantUrl={assistantUrl} />}
+        />
+        <Route path="*" element={<HomePage />} />
       </Routes>
     </CSSTransition>
   </TransitionGroup>
@@ -39,7 +45,7 @@ function AppRoutes() {
   return (
     <div className="s_c">
       <AnimatedRoutes />
-      <Socialicons />
+      <SocialIcons />
     </div>
   );
 }
