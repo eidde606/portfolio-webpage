@@ -1,0 +1,10 @@
+[project]
+name = "portfolio-webpage"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.165.0",
+    "pgvector>=0.5.1",
+    "pydantic>=2.14.4",
+    "sqlalchemy>=2.1.9",
+]
