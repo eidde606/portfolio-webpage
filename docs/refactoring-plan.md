@@ -1,58 +1,63 @@
-# Modernization implementation plan
+# Portfolio 2.0 implementation plan
 
-This plan expands the previously completed React architecture refactor into
-Portfolio 2.0. The execution baseline and per-phase status are maintained in
+The approved modernization has been implemented incrementally on
+`refactor/portfolio-v2`. The phase tracker and verification limitations are in
 [modernization-progress.md](modernization-progress.md).
 
-## Ordered implementation
+## Completed implementation
 
-1. **Prepare the repository:** preserve user files, record the CRA baseline,
-   create `refactor/portfolio-v2`, and write this plan. Complete.
-2. **Modernize the frontend toolchain:** migrate CRA to Vite, JavaScript to
-   strict TypeScript, Jest to Vitest/React Testing Library, and add lint/format
-   and type-check scripts. Verify route parity before replacing CRA.
-3. **Retain and enforce feature boundaries:** migrate the existing app shell,
-   features, shared content, and contact/AI adapters into typed modules; check
-   for cycles and direct presentation-to-infrastructure imports.
-4. **Redesign the site:** introduce a small CSS-token system and build
-   responsive navigation, page sections, project cards, case studies, forms,
-   and AI assistant UI without a UI framework or animation library.
-5. **Update verified content:** add the supplied education history and
-   engineering positioning. Keep unverified claims, screenshots, metrics,
-   links, and project completion status clearly absent or marked.
-6. **Create case studies:** feature the four named projects, preserve relevant
-   existing projects, and distinguish implemented work from plans.
-7. **Build the native assistant:** create a FastAPI modular monolith, curated
-   Markdown knowledge, PostgreSQL/pgvector persistence, explicit retrieval and
-   response services, and mocked offline tests. Do not call paid APIs.
-8. **Harden contact:** preserve the existing EmailJS integration, add
-   accessible validation/loading/error states, and document provider-side
-   abuse settings.
-9. **Review security and dependencies:** keep secrets server-side, configure
-   CORS/limits, review package advisories, and obtain approval before removing
-   uncertain legacy Firebase or asset functionality.
-10. **Add quality automation:** test frontend behavior and backend services,
-    validate architecture, and configure GitHub Actions without deployment.
-11. **Finish SEO and accessibility:** add metadata, semantic UI, focus/reduced
-    motion, practical image/font loading, and site-origin configuration.
-12. **Prepare deployment:** configure Vite/Netlify and a backend Docker
-    workflow for future use only. No hosting resources or DNS/domain settings
-    are changed.
-13. **Document and verify:** update the requested architecture, design,
-    testing, deployment, security, AI, and junior-friendly guides; run the
-    available checks and report browser/credential limitations.
+1. Preserved the existing `.idea/` directory, recorded the original CRA
+   baseline, and created the dedicated branch.
+2. Replaced CRA with Vite, migrated application modules to strict TypeScript,
+   retained React and public routes, and added Vitest, ESLint, Prettier, and
+   Playwright.
+3. Organized the frontend by feature and layer, added app-level composition,
+   feature public entrypoints, and a TypeScript-aware architecture checker.
+4. Replaced the prior design with a responsive token-based portfolio, theme
+   preference, keyboard focus states, reduced-motion support, and case-study
+   pages.
+5. Added supplied education and technical expertise without scores or
+   unsupported employment claims; disclosed the older résumé contents.
+6. Added evidence-labeled project case studies and optimized copies of existing
+   screenshots while preserving the original files.
+7. Replaced the chatbot iframe with the native assistant UI and implemented a
+   FastAPI/SQLAlchemy/pgvector RAG feature, curated public knowledge, explicit
+   ingestion, usage limits, and mocked provider/repository tests.
+8. Retained the EmailJS contact flow, validation, accessible feedback, and
+   honeypot; documented that provider-side anti-abuse limits remain necessary.
+9. Removed Firebase chat code and npm dependencies only after confirming they
+   had no active route or caller. Kept the legacy Firebase deployment
+   configuration and empty Functions placeholder unchanged.
+10. Added GitHub Actions CI without deployment, direct-route and mobile e2e
+    tests, and axe accessibility checks.
+11. Added page metadata, optional-origin sitemap generation, image-size
+    reductions, and Netlify headers/configuration.
+12. Updated the README, `AGENTS.md`, architecture, design, testing, security,
+    AI assistant, deployment, and progress documentation.
 
-## Implementation constraints
+## Approval gates and remaining verification
 
-- Preserve the existing React application behavior and public routes during
-  migration; retain redirects for `/portfolio` and `/ai` as appropriate.
-- Use a feature only where it has a clear responsibility; do not add empty
-  layers, repositories for static content, global state libraries, or AI
-  orchestration frameworks.
-- Keep all API keys server-side. Do not run live AI calls, publish services,
-  incur costs, or deploy without explicit approval.
-- Do not edit the user-local `.env`, delete uncertain files/assets, rewrite
-  history, push, or merge.
-- The old OpenAI frontend dependency and historical environment reference are
-  reviewed in `docs/security.md` when that guide is added; no secret values are
-  included in repository documentation.
+- OpenAI key setup, live answer requests, embeddings, evaluations, and provider
+  spending require explicit approval. The ingestion command is documented but
+  was not run.
+- No production PostgreSQL provider, backend host, Netlify site, domain, DNS,
+  or deployment was created or modified.
+- The current public site origin is unknown. `VITE_SITE_URL` remains unset;
+  canonical URLs and the sitemap are generated only after it is configured.
+- The résumé PDF remains unchanged because its education details may be out of
+  date. The website discloses this limitation.
+- Playwright 1.65 cannot install browsers on the available macOS 13
+  workstation. Browser and axe tests are configured for Ubuntu CI but have not
+  been executed in this environment.
+- Existing Firebase deployment placeholders remain out of scope and must not
+  be deployed as part of this portfolio.
+
+## Ongoing constraints
+
+- Preserve `/portfolio` and `/ai` redirects and the Netlify SPA fallback.
+- Keep secrets server-side; never inspect, print, or commit populated `.env`
+  files.
+- Keep project claims limited to owner-provided or repository-verified facts.
+- Do not push, merge, deploy, provision paid services, or change DNS/domain
+  settings without explicit approval.
+- Do not stage or commit `.idea/`.

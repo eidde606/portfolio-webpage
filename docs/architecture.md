@@ -1,110 +1,121 @@
 # Architecture
 
-## Overview
+The portfolio is a React 18, strict-TypeScript single-page application built
+with Vite. Its public AI assistant is a separate FastAPI application in the
+same repository. The backend is a modular monolith, not a deployed service or
+microservice fleet.
 
-The application remains a React 18/Create React App single-page application.
-`src/app` is the composition root; feature code is isolated under
-`src/features`; reusable browser/UI concerns live under `src/shared`.
-
-```mermaid
-flowchart TD
-  Browser["Browser / CRA entry"] --> App["src/app"]
-  App --> Providers["App providers"]
-  App --> Router["Routes and layouts"]
-  Router --> Presentation["Feature presentation"]
-  Presentation --> Application["Feature application"]
-  Presentation --> Domain["Feature domain"]
-  Application --> Domain
-  Presentation --> Shared["Shared UI and utilities"]
-  Application --> Port["Injected service contract"]
-  App --> Adapters["Infrastructure adapters"]
-  Adapters --> Port
-  Adapters --> External["EmailJS / Firebase / hosted assistant"]
-  App --> ThemeStorage["Theme storage adapter"]
-  ThemeStorage --> BrowserStorage["Browser localStorage"]
-```
-
-The active contact flow is `ContactPage -> useContactForm ->
-submitContactMessage -> validateContactMessage`, with the EmailJS adapter
-injected by `src/app/routes.js`. The dormant Firebase chat page receives an
-adapter through props and is not registered as a route. The AI page receives
-its hosted assistant URL from app composition and renders the existing iframe.
-
-## Folder responsibilities
+## Frontend structure
 
 ```text
 src/
-  app/
-    layouts/       Global site header
-    providers/     Helmet and theme provider composition
-    App.js         Browser router and global shell
-    routes.js      Routes and infrastructure wiring
-  features/
-    about/         About presentation and profile content
-    ai/            Hosted assistant presentation/configuration
-    chat/          Retained, unrouted Firebase chat feature
-    contact/       Contact UI, validation, orchestration, EmailJS adapter
-    home/          Home presentation, hero content and assistant button
-    portfolio/     Project presentation, project data and images
-    resume/        Resume presentation and downloadable assets
-  shared/
-    application/   Reusable application-level state providers
-    components/    Shared social links and theme control
-    config/        Site metadata, brand, and social profile data
-    hooks/         Shared router hook adapter
-    infrastructure/ Browser storage adapter
-    styles/        Global styles
+├── app/
+│   ├── layouts/       Site navigation and footer
+│   ├── pages/         Homepage composition across portfolio features
+│   ├── providers/     Theme and metadata providers
+│   └── routing/       Routes, legacy redirects, and dependency wiring
+├── assets/
+│   └── projects/      Optimized copies of existing project screenshots
+├── features/
+│   ├── about/
+│   ├── ai-assistant/  Chat UI, conversation state, API contract/client
+│   ├── contact/       Validation, submission flow, and EmailJS adapter
+│   ├── education/    Verified education content and presentation
+│   ├── expertise/    Categorized skills and presentation
+│   ├── home/          Homepage-specific copy
+│   ├── projects/      Project evidence, cards, and case studies
+│   └── resume/        Existing résumé asset and download page
+└── shared/
+    ├── components/    UI shared across features
+    ├── config/        Brand and optional site metadata
+    ├── infrastructure/ Browser storage adapter
+    └── styles/        CSS tokens, layout, and responsive behavior
 ```
 
-Feature layers are added only where responsibility requires them. For example,
-the about page needs presentation and content, not a domain/service abstraction;
-contact has a domain validator and application orchestration because it owns
-input rules and an external delivery workflow.
+Simple content features do not add services or repositories. Feature `public.ts`
+modules expose only the pieces needed by the app-level homepage composition.
+That homepage lives under `app/pages` because it intentionally assembles
+education, projects, and expertise; other features do not import one another.
 
-## Dependency rules
+## Backend structure
 
-1. The app layer composes features and injects infrastructure implementations.
-2. A feature may depend on its own layers and `shared`, never on another
-   feature or `app`.
-3. Presentation may call application/domain code and shared modules. It must
-   not import infrastructure or call providers directly.
-4. Application may use domain rules and injected service contracts. It must
-   not import presentation or infrastructure.
-5. Domain code must not import React or external providers.
-6. Infrastructure owns provider SDKs, browser storage APIs, and external
-   configuration. It must not depend on presentation/application.
-7. Shared modules must not import from `app` or `features`.
-8. The dependency graph must remain acyclic.
+```text
+backend/
+├── app/
+│   ├── core/                 Settings, SQLAlchemy session, shared base model
+│   ├── features/ai_assistant/
+│   │   ├── application/      Assistant use case and provider/repository ports
+│   │   ├── infrastructure/   OpenAI and PostgreSQL implementations
+│   │   ├── router.py         HTTP endpoint
+│   │   ├── schemas.py        Request and response validation
+│   │   ├── models.py         SQLAlchemy persistence models
+│   │   ├── chunking.py       Curated Markdown document splitting
+│   │   └── ingest.py         Explicit, paid embedding ingestion command
+│   └── main.py               FastAPI composition, CORS, error handlers
+├── knowledge/                Public portfolio facts only
+├── migrations/               Alembic schema history
+└── tests/                    Offline unit, API, and boundary tests
+```
 
-`npm run check:architecture` checks local imports, layer boundaries, and cycles
-without requiring additional packages.
+## Dependency direction
 
-## Configuration and external services
+```mermaid
+flowchart LR
+  Browser["React presentation"] --> App["App routing/composition"]
+  App --> Features["Feature application and domain"]
+  Features --> Shared["Shared UI and utilities"]
+  App --> EmailJS["EmailJS adapter"]
+  App --> AssistantAPI["Assistant API client"]
+  AssistantAPI --> Router["FastAPI router"]
+  Router --> Service["Assistant application service"]
+  Service --> RepoPort["Repository port"]
+  Service --> ProviderPort["AI provider port"]
+  SqlRepo["PostgreSQL adapter"] --> RepoPort
+  OpenAI["OpenAI adapter"] --> ProviderPort
+  SqlRepo --> PG["PostgreSQL + pgvector"]
+  OpenAI --> Provider["OpenAI API"]
+```
 
-- EmailJS is the contact feature's only active external submission integration.
-  Its adapter translates the domain message into the existing template fields.
-- The AI feature embeds the existing hosted assistant; it does not call OpenAI
-  directly.
-- The theme provider receives a `localStorage` adapter through app composition.
-- Firebase chat code and its client configuration are isolated under
-  `features/chat`, but the route remains disabled.
-- `REACT_APP_OPENAI_API_KEY` is not used by the current frontend. CRA-prefixed
-  values are public at build time and must not be used for secrets.
+- Presentation components do not import external integrations.
+- App routing explicitly wires EmailJS and the assistant API client.
+- Application use cases depend on small ports; infrastructure implements them.
+- Domain validation stays independent of React, FastAPI, and provider SDKs.
+- Shared frontend code does not import feature or app modules.
+- Backend routers do not query the database or call OpenAI directly.
+- The only legacy frontend exception is not retained: the unrouted Firebase chat
+  feature and its dependencies were removed after confirming no active route
+  or caller. `firebase.json` and the empty Functions placeholder remain
+  untouched and are not part of Netlify deployment.
 
-## SEO, accessibility, and navigation
+`npm run check:architecture` checks TypeScript/JavaScript imports, feature and
+layer boundaries, unresolved local imports, and cycles. Backend tests verify
+that application services and HTTP routers do not import concrete adapters.
+Infrastructure may import only application files named `*Port` or `*Contract`.
 
-Global metadata is defined in `public/index.html`; feature pages provide their
-own Helmet title/description. The manifest and favicon use portfolio branding.
-Existing routes remain `/`, `/about`, `/portfolio`, `/contact`, `/resume`, and
-`/ai`. The Netlify `_redirects` file maps deep links back to the CRA entry page.
-Navigation/theme controls use semantic buttons and labels; contact fields expose
-validation feedback through accessible descriptions.
+## Assistant data flow
 
-## Build and deployment
+The API validates a bounded question and up to eight conversation messages,
+reserves a daily per-client and global request allowance, embeds the question,
+retrieves the closest pgvector chunks, and ignores results below a configurable
+similarity threshold. It sends only those curated chunks and limited
+conversation context to the configured model. Responses are validated, cited
+source IDs are restricted to retrieved chunks, and provider token usage is
+recorded against daily usage rows.
 
-Build from the repository root with `npm run build`; publish the generated
-`build/` directory to Netlify. `public/_redirects` is copied into that output.
-No domain, DNS, Firebase deployment, or production infrastructure was changed.
-The Firebase Functions package is currently empty and its existing
-`firebase.json` source entries are inconsistent; it is not part of this
-frontend architecture or deployment path.
+The client address is HMAC-hashed before storage; raw addresses and conversation
+text are not persisted. The request and output-token limits provide a
+conservative configurable usage ceiling, not a guaranteed dollar-denominated
+provider budget.
+
+## Routes, metadata, and deployment boundary
+
+Routes include `/`, `/about`, `/projects` and project case studies,
+`/expertise`, `/education`, `/ai-assistant`, `/contact`, and `/resume`.
+`/portfolio` redirects to `/projects`; `/ai` redirects to `/ai-assistant`.
+Netlify's existing SPA redirect keeps nested routes directly navigable.
+`VITE_SITE_URL` remains unset until the current public origin is confirmed;
+canonical URLs and the sitemap are omitted otherwise.
+
+Netlify serves only the static frontend. The backend requires a separately
+configured Python host and PostgreSQL/pgvector database; none is provisioned
+or deployed here.

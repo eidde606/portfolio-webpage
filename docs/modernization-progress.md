@@ -4,60 +4,64 @@ Updated: 2026-12-01
 
 ## Repository baseline
 
-- Working branch: `refactor/portfolio-v2`, created from
-  `refactor/feature-layered-architecture`.
-- Starting commit: `eb2a23b`; the only existing untracked path was `.idea/`.
-- Frontend: React 18.2, JavaScript, Create React App 5, React Router 6,
-  EmailJS, and an iframe to the hosted AI assistant.
-- Backend: no application backend exists. `my-functions/index.js` is empty;
-  `firebase.json` includes a missing `functions` source and the placeholder
-  `my-functions` package.
-- Integrations: EmailJS contact form, Firebase code for a chat feature whose
-  route is disabled, and the hosted external chatbot iframe.
-- Deployment: CRA output is `build/`; the existing Netlify SPA fallback is
-  present. No Netlify config or GitHub Actions workflow existed at baseline.
-- Tests: 16 tests in 3 Jest suites pass; `npm run check:architecture` passes
-  for 35 source modules.
-- Build: `npm run build` succeeds. Existing warnings include deprecated
-  `fs.F_OK` use and an outdated `caniuse-lite` database.
-- Tooling: Node 24.22.1, npm 11.19.1, Python 3.14.4, and Docker CLI 24.0.6
-  are installed. No browser executable or Playwright/Puppeteer package was
-  detected.
-- Environment audit inspected variable names only. The local ignored `.env`
-  was not modified and values were not printed.
+- Branch: `refactor/portfolio-v2`, created from the approved architecture
+  refactor branch. Baseline documentation was committed before modernization.
+- The worktree originally contained an untracked `.idea/` directory. It has
+  been preserved, added to `.gitignore`, and not staged.
+- Frontend baseline: React 18, JavaScript, Create React App, React Router,
+  EmailJS, and an iframe to a hosted assistant.
+- There was no reusable application backend. The Firebase chat route was
+  disabled, and the Firebase Functions source was an empty legacy placeholder.
+- Existing Netlify SPA redirects and the latest available résumé PDF were
+  retained. The résumé itself was not edited.
+- The original frontend build and 16 Jest tests passed before the migration.
 
 ## Phase tracker
 
-| Phase | Status | Notes |
-|---|---|---|
-| 1. Repository preparation and baseline | Complete | Baseline recorded above; modernization branch created. |
-| 2. React/CRA to React/TypeScript/Vite | In progress | Establishing Vite, strict TypeScript, lint/format/test tooling while preserving routes. |
-| 3. Feature-first architecture | In progress | Existing feature structure is being retained and migrated to TS modules; no empty layers planned. |
-| 4. Visual redesign | Pending | New token-based visual system, responsive layout, and page redesign. |
-| 5. Verified professional content | Pending | Education facts are provided by the owner; do not invent credentials or work history. |
-| 6. Project case studies | Pending | Add only supplied or repository-verifiable details; missing repositories/screenshots remain clearly identified. |
-| 7. Native RAG assistant and FastAPI backend | Pending | New backend is required because no existing backend is usable. Code/tests may use mocks; live embeddings or LLM calls are gated on credentials and cost approval. |
-| 8. Contact modernization | Pending | Preserve EmailJS and its current public configuration; add abuse controls and accessible UI. |
-| 9. Security/dependency cleanup | Pending | Preserve uncertain Firebase/asset items until approval; remove only confirmed unused dependencies. |
-| 10. Tests and engineering quality | In progress | Existing Jest tests are the baseline; migrate to Vitest/Testing Library and add offline backend tests. |
-| 11. GitHub Actions CI | Pending | No production credentials or deploy job. |
-| 12. SEO/accessibility/performance | Pending | Canonical/sitemap origin requires a configured public deployment URL. |
-| 13. Documentation/developer guide | In progress | This tracker is the execution record; remaining requested guides will be updated as code lands. |
-| 14. Deployment readiness | Pending | Prepare configuration only; no provisioning or deployment. Custom domain remains unconfigured. |
-| 15. Final verification | Pending | Browser-based visual review is unavailable in this environment. |
+| Phase                             | Status                              | Result                                                                                                                          |
+| --------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Repository preparation         | Complete                            | Dedicated branch, baseline, and preserved local IDE files.                                                                      |
+| 2. Frontend stack modernization   | Complete                            | Vite, strict TypeScript, React Router, Vitest/Testing Library, ESLint, and Prettier.                                            |
+| 3. Feature-first architecture     | Complete                            | App composition, feature public entrypoints, typed dependency-boundary check, and preserved route redirects.                    |
+| 4. UI/UX redesign                 | Complete                            | New responsive visual system, theme preference, focus states, and reduced-motion support.                                       |
+| 5. Professional content           | Complete                            | Supplied education/skills and accurate project status; résumé staleness disclosed.                                              |
+| 6. Project case studies           | Complete                            | Four requested featured projects plus relevant existing projects, with evidence notes and available screenshots.                |
+| 7. Native RAG assistant           | Implemented; live integration gated | FastAPI, pgvector schema/migration, curated knowledge, ingestion CLI, usage controls, and mocked tests. No paid API was called. |
+| 8. Contact flow                   | Complete                            | EmailJS retained with validation, accessible states, and honeypot.                                                              |
+| 9. Security/dependencies          | Complete for repository scope       | Unrouted Firebase feature/dependencies removed after verifying no caller; npm audit reports no known issues.                    |
+| 10. Tests and quality             | Complete for local checks           | Frontend unit tests, backend offline tests, architecture boundaries, formatting, and build.                                     |
+| 11. GitHub Actions CI             | Configured                          | Runs frontend, browser/accessibility, dependency audit, backend, and Ruff checks; no deploy steps.                              |
+| 12. SEO/accessibility/performance | Implemented; browser check pending  | Conditional canonical URLs/sitemap, optimized images, metadata, Netlify headers, and axe e2e tests.                             |
+| 13. Documentation                 | Complete                            | README, AGENTS, architecture, design, testing, security, AI, deployment, and plan/progress docs.                                |
+| 14. Deployment readiness          | Prepared only                       | Netlify static build configured; no backend host, database provider, Netlify project, domain, or DNS changes.                   |
+| 15. Final verification            | Complete with documented limits     | Local checks and the PostgreSQL integration test pass; browser execution awaits supported-host CI.                              |
 
-## Gates and unresolved dependencies
+## Local verification
 
-- Never run a live OpenAI embedding, response, or evaluation request without
-  explicit cost approval and server-side credentials.
-- Do not provision PostgreSQL hosting, deploy a backend, or modify the existing
-  Netlify project.
-- Keep `VITE_SITE_URL` optional until the owner supplies the current public
-  Netlify origin; do not hardcode the expired custom domain.
-- The AI backend can be implemented and tested with mocked providers. Actual
-  RAG ingestion and live answer verification will remain unverified until
-  credentials and an authorized local PostgreSQL/pgvector environment are
-  available.
-- The existing Firebase chat, Functions placeholder, candidate assets, and
-  candidate dependencies remain approval-gated unless migration evidence
-  proves a package is unused and removal does not affect a retained feature.
+- Frontend: TypeScript, 10 Vitest tests, ESLint, architecture check across 44
+  source modules, Prettier, production build, and npm audit all pass.
+- Backend: 14 tests pass, including mocked unit/API/provider coverage and a
+  PostgreSQL/pgvector repository integration test. Ruff checks pass.
+- `npm audit` reports zero known vulnerabilities after removing the unused
+  Firebase packages and applying the compatible Babel runtime update.
+- The four optimized project screenshots total about 576 KB in the build. The
+  production JavaScript bundle is 243 KB (77 KB gzip).
+- Playwright 1.65 cannot install browsers on the available macOS 13.7 host.
+  The desktop/mobile and axe test suite is configured for Ubuntu CI but has not
+  been run locally or in hosted CI.
+- The Alembic migration and pgvector retrieval/usage operations passed against
+  an isolated local Compose database. The temporary container was stopped;
+  its project-scoped development volume remains.
+
+## Approval gates and limitations
+
+- Do not run ingestion, live embeddings, generated answers, or evaluations
+  without explicit approval for provider costs and server-side credentials.
+- `VITE_SITE_URL` remains unset until the current public origin is confirmed.
+  Canonical metadata and sitemap generation remain optional.
+- The résumé PDF may not reflect the updated education dates on the website;
+  it remains unchanged pending verification.
+- No production database, backend host, Netlify site, domain, or DNS was
+  provisioned or changed. Nothing was pushed, merged, or deployed.
+- `firebase.json` and the empty Functions placeholder remain untouched and are
+  not part of this application's Netlify deployment.

@@ -1,59 +1,98 @@
 # Eddie Nazario — Software Engineer
 
-The source for Eddie Nazario's software engineering portfolio. The site is a
-React 18 single-page application built with Create React App and JavaScript.
+A React and TypeScript portfolio built with Vite, plus a small FastAPI
+application for a grounded, retrieval-augmented portfolio assistant.
 
 ## Requirements
 
-- Node.js 18 LTS and npm
-- Network access for the existing hosted AI assistant and EmailJS contact
-  integration
+- Node.js 22 or later and npm
+- Python 3.11 or later for the assistant backend
+- Docker Compose for local PostgreSQL with pgvector
 
-## Development
+## Frontend development
 
 ```sh
-npm install
-npm start
+npm ci
+npm run dev
 ```
 
-The development server runs on `http://localhost:3000`.
+The site runs at `http://localhost:5173`. Copy `.env.example` to `.env` only
+when configuring an optional public site origin or a separately hosted
+assistant API. `VITE_` variables are included in browser code and must never
+contain secrets.
+
+## Backend development
+
+```sh
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+cp .env.example .env
+cd ..
+docker compose up -d database
+cd backend
+alembic upgrade head
+uvicorn app.main:app --reload
+```
+
+The API listens on `http://127.0.0.1:8000`. Its health endpoint is `/health`.
+The assistant returns an explicit unavailable response until the knowledge
+documents have been ingested. Ingestion uses paid embedding requests:
+
+```sh
+python -m app.features.ai_assistant.ingest
+```
+
+Run ingestion from a second terminal in `backend/`. Set `OPENAI_API_KEY` only
+in `backend/.env` before running ingestion or requesting answers, and run those
+commands only when AI-provider costs are approved. Automated tests mock the
+provider and never make live AI calls.
 
 ## Quality checks
 
 ```sh
-CI=true npm test -- --watchAll=false
+npm run typecheck
+npm test
+npm run lint
 npm run check:architecture
+npm run format:check
 npm run build
+npm run test:e2e
 ```
 
-Jest is configured with `--watchman=false`, so no Watchman installation or
-global system setting is required. Tests mock EmailJS and do not send messages.
+`npm run test:e2e` builds the site, then tests direct navigation, mobile
+navigation, assistant failure/source behavior, and WCAG accessibility with
+Playwright and axe. Install Chromium with `npx playwright install chromium` on
+a supported workstation; GitHub Actions installs it automatically.
 
-## Configuration and secrets
+Run backend tests and checks from `backend/`:
 
-The frontend currently requires no application environment variables.
-Create-React-App's `PUBLIC_URL` is used only as the router basename. Variables
-prefixed with `REACT_APP_` are compiled into browser code and must never contain
-server secrets. The old OpenAI key variable is not used by the current app.
+```sh
+.venv/bin/python -m pytest
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+```
+
+The PostgreSQL integration test is skipped unless `TEST_DATABASE_URL` points
+to a migrated test database. GitHub Actions starts an isolated pgvector service
+for it.
 
 ## Deployment
 
-For Netlify, use the repository root as the base directory, `npm run build` as
-the build command, and `build` as the publish directory. `public/_redirects`
-preserves the client-side routes when a visitor opens a URL directly. No domain,
-DNS, or production infrastructure configuration is stored here.
+Netlify is configured for `npm run build` and the generated `dist/` directory.
+The existing `public/_redirects` keeps client-side routes available on direct
+navigation. `VITE_SITE_URL` is optional; when configured to the confirmed
+HTTPS site origin, the build generates canonical links and a sitemap. The
+backend is not deployed or connected to a paid database by this repository.
+See [deployment documentation](docs/deployment.md) before configuring services.
 
-The root `deploy` and `predeploy` scripts are legacy GitHub Pages commands, not
-Netlify deployment commands; the `gh-pages` package is not installed. Do not
-use those scripts for Netlify.
+## Architecture and project documentation
 
-The Firebase Functions package is an empty legacy placeholder and is not part
-of the portfolio build. Its deployment configuration is not validated by the
-frontend build; do not deploy it as part of this application.
-
-## Architecture
-
-See [docs/architecture.md](docs/architecture.md) for the feature/layer model,
-folder responsibilities, dependency rules, and data flow. See
-[docs/refactoring-plan.md](docs/refactoring-plan.md) for completed work and
-cleanup items retained for approval.
+- [Architecture](docs/architecture.md)
+- [Design system](docs/design-system.md)
+- [AI assistant](docs/ai-assistant.md)
+- [Security](docs/security.md)
+- [Testing](docs/testing.md)
+- [Deployment](docs/deployment.md)
+- [Refactoring plan and status](docs/refactoring-plan.md)
