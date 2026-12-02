@@ -51,7 +51,8 @@ the documented build/publish settings instead.
 
 The current app has no OpenAI environment-variable reference; it uses only
 Create-React-App's `PUBLIC_URL` for the router basename. The ignored local
-`.env` was not read or modified. Git history contains earlier frontend
+`.env` was not modified; only variable names were checked, never their values.
+Git history contains earlier frontend
 references to `process.env.REACT_APP_OPENAI_API_KEY`; historical tracked `.env`
 content contained only non-secret build flags, not that API key. A frontend
 environment reference could have exposed a configured value in a published
