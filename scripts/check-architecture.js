@@ -2,7 +2,7 @@ const fs = require("fs");
 const path = require("path");
 
 const sourceRoot = path.resolve(__dirname, "../src");
-const sourceExtensions = [".js", ".jsx"];
+const sourceExtensions = [".js", ".jsx", ".ts", ".tsx"];
 const featureLayers = new Set([
   "application",
   "assets",
@@ -11,6 +11,7 @@ const featureLayers = new Set([
   "domain",
   "infrastructure",
   "presentation",
+  "public",
 ]);
 const presentationPackages = [
   /^react$/,
@@ -53,7 +54,7 @@ function resolveRelativeImport(importer, specifier) {
         requestedPath + ".json",
         requestedPath,
         ...sourceExtensions.map((extension) =>
-          path.join(requestedPath, `index${extension}`)
+          path.join(requestedPath, `index${extension}`),
         ),
       ];
 
@@ -62,7 +63,14 @@ function resolveRelativeImport(importer, specifier) {
 
 function moduleLayer(filePath) {
   const relativePath = path.relative(sourceRoot, filePath).split(path.sep);
-  return { section: relativePath[0], feature: relativePath[1], layer: relativePath[2] };
+  return {
+    section: relativePath[0],
+    feature: relativePath[1],
+    layer:
+      relativePath[0] === "features" && relativePath.length === 3
+        ? "public"
+        : relativePath[2],
+  };
 }
 
 function validateDependency(importer, dependency, specifier) {
@@ -83,7 +91,7 @@ function validateDependency(importer, dependency, specifier) {
     from.feature !== to.feature
   ) {
     violations.push(
-      `${specifier}: ${from.feature} cannot depend on feature ${to.feature}`
+      `${specifier}: ${from.feature} cannot depend on feature ${to.feature}`,
     );
   }
 
@@ -91,10 +99,7 @@ function validateDependency(importer, dependency, specifier) {
     return;
   }
 
-  if (
-    from.layer === "presentation" &&
-    to.layer === "infrastructure"
-  ) {
+  if (from.layer === "presentation" && to.layer === "infrastructure") {
     violations.push(`${specifier}: presentation cannot depend on infrastructure`);
   }
 
@@ -105,16 +110,28 @@ function validateDependency(importer, dependency, specifier) {
     violations.push(`${specifier}: application cannot depend on ${to.layer}`);
   }
 
-  if (
-    from.layer === "infrastructure" &&
-    ["presentation", "application"].includes(to.layer)
-  ) {
+  if (from.layer === "infrastructure" && to.layer === "presentation") {
     violations.push(`${specifier}: infrastructure cannot depend on ${to.layer}`);
   }
 
   if (
+    from.layer === "infrastructure" &&
+    to.layer === "application" &&
+    !/(?:Port|Contract)\.(?:js|jsx|ts|tsx)$/.test(dependency)
+  ) {
+    violations.push(
+      `${specifier}: infrastructure can depend only on application ports`,
+    );
+  }
+
+  if (
     from.layer === "domain" &&
-    (to.section !== "shared" || to.layer !== "domain")
+    !(
+      (to.section === "shared" && to.layer === "domain") ||
+      (to.section === "features" &&
+        to.feature === from.feature &&
+        to.layer === "domain")
+    )
   ) {
     violations.push(`${specifier}: domain can depend only on shared domain modules`);
   }
@@ -126,7 +143,7 @@ function validateExternalDependency(filePath, specifier) {
   if (section === "shared") {
     if (!presentationPackages.some((pattern) => pattern.test(specifier))) {
       violations.push(
-        `${path.relative(sourceRoot, filePath)}: shared cannot import external integration ${specifier}`
+        `${path.relative(sourceRoot, filePath)}: shared cannot import external integration ${specifier}`,
       );
     }
     return;
@@ -138,21 +155,18 @@ function validateExternalDependency(filePath, specifier) {
 
   if (layer === "domain") {
     violations.push(
-      `${path.relative(sourceRoot, filePath)}: domain cannot import ${specifier}`
+      `${path.relative(sourceRoot, filePath)}: domain cannot import ${specifier}`,
     );
-  } else if (
-    layer === "application" &&
-    specifier !== "react"
-  ) {
+  } else if (layer === "application" && specifier !== "react") {
     violations.push(
-      `${path.relative(sourceRoot, filePath)}: application cannot import ${specifier}`
+      `${path.relative(sourceRoot, filePath)}: application cannot import ${specifier}`,
     );
   } else if (
     layer === "presentation" &&
     !presentationPackages.some((pattern) => pattern.test(specifier))
   ) {
     violations.push(
-      `${path.relative(sourceRoot, filePath)}: presentation cannot import external integration ${specifier}`
+      `${path.relative(sourceRoot, filePath)}: presentation cannot import external integration ${specifier}`,
     );
   }
 }
@@ -164,15 +178,12 @@ for (const filePath of sourceFiles) {
   const { section, layer } = moduleLayer(filePath);
   if (section === "features" && !featureLayers.has(layer)) {
     violations.push(
-      `${path.relative(sourceRoot, filePath)}: organize code under a named feature layer`
+      `${path.relative(sourceRoot, filePath)}: organize code under a named feature layer`,
     );
   }
 
   const imports = new Set();
-  const importPatterns = [
-    /\bfrom\s*["']([^"']+)["']/g,
-    /\bimport\s*["']([^"']+)["']/g,
-  ];
+  const importPatterns = [/\bfrom\s*["']([^"']+)["']/g, /\bimport\s*["']([^"']+)["']/g];
 
   for (const pattern of importPatterns) {
     for (const match of contents.matchAll(pattern)) {
@@ -190,14 +201,14 @@ for (const filePath of sourceFiles) {
     const resolved = resolveRelativeImport(filePath, specifier);
     if (!resolved) {
       violations.push(
-        `${path.relative(sourceRoot, filePath)}: unresolved import ${specifier}`
+        `${path.relative(sourceRoot, filePath)}: unresolved import ${specifier}`,
       );
       continue;
     }
 
     if (!resolved.startsWith(`${sourceRoot}${path.sep}`)) {
       violations.push(
-        `${path.relative(sourceRoot, filePath)}: local import escapes src (${specifier})`
+        `${path.relative(sourceRoot, filePath)}: local import escapes src (${specifier})`,
       );
       continue;
     }
