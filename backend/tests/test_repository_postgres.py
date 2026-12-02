@@ -21,28 +21,42 @@ TEST_USAGE_DATE = date(2000, 1, 1)
 def test_postgres_vector_search_and_daily_usage_limits() -> None:
     engine = create_engine(os.environ["TEST_DATABASE_URL"])
     chunk_id = uuid4().hex
+    orthogonal_chunk_id = uuid4().hex
     client_hash = uuid4().hex
     embedding = [1.0] + [0.0] * 1535
+    orthogonal_embedding = [0.0, 1.0] + [0.0] * 1534
 
     try:
         with Session(engine) as session:
-            session.add(
-                KnowledgeChunk(
-                    id=chunk_id,
-                    source=f"test/{chunk_id}.md",
-                    title="Integration test document",
-                    path="/projects/integration-test",
-                    content="A verified integration test chunk.",
-                    embedding=embedding,
-                )
+            session.add_all(
+                [
+                    KnowledgeChunk(
+                        id=chunk_id,
+                        source=f"test/{chunk_id}.md",
+                        title="Integration test document",
+                        path="/projects/integration-test",
+                        content="A verified integration test chunk.",
+                        embedding=embedding,
+                    ),
+                    KnowledgeChunk(
+                        id=orthogonal_chunk_id,
+                        source=f"test/{orthogonal_chunk_id}.md",
+                        title="Orthogonal integration test document",
+                        path="/projects/orthogonal-integration-test",
+                        content="An orthogonal integration test chunk.",
+                        embedding=orthogonal_embedding,
+                    ),
+                ]
             )
             session.commit()
 
             repository = SqlAssistantRepository(session)
-            retrieved = repository.retrieve(embedding, limit=1)
+            retrieved = repository.retrieve(embedding, limit=2)
 
             assert retrieved[0].id == chunk_id
             assert retrieved[0].similarity == pytest.approx(1.0)
+            assert retrieved[1].id == orthogonal_chunk_id
+            assert retrieved[1].similarity == pytest.approx(0.0)
 
             assert repository.reserve_request(
                 TEST_USAGE_DATE, client_hash, client_limit=1, total_limit=1
@@ -64,7 +78,11 @@ def test_postgres_vector_search_and_daily_usage_limits() -> None:
             assert usage.completion_tokens == 5
     finally:
         with Session(engine) as session:
-            session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.id == chunk_id))
+            session.execute(
+                delete(KnowledgeChunk).where(
+                    KnowledgeChunk.id.in_([chunk_id, orthogonal_chunk_id])
+                )
+            )
             session.execute(
                 delete(DailyUsage).where(
                     DailyUsage.usage_date == TEST_USAGE_DATE,

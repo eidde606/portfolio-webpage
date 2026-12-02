@@ -2,10 +2,14 @@ import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
 from pydantic import SecretStr
 
 from app.core.config import Settings
-from app.features.ai_assistant.application.contracts import RetrievedChunk
+from app.features.ai_assistant.application.contracts import (
+    AssistantProviderUnavailable,
+    RetrievedChunk,
+)
 from app.features.ai_assistant.infrastructure.openai_provider import (
     SYSTEM_INSTRUCTIONS,
     OpenAIProvider,
@@ -55,6 +59,33 @@ def test_embedding_uses_configured_model_and_tracks_tokens() -> None:
     assert create_embedding.call_args.kwargs["dimensions"] == 1536
 
 
+def test_query_and_ingestion_embeddings_share_the_configured_model() -> None:
+    create_embedding = Mock(
+        return_value=SimpleNamespace(
+            data=[SimpleNamespace(embedding=[0.1, 0.2])],
+            usage=SimpleNamespace(prompt_tokens=5),
+        )
+    )
+    provider = OpenAIProvider(
+        Settings(
+            _env_file=None,
+            embedding_model="configured-embedding-model",
+            rate_limit_hash_secret=SecretStr("test-secret-value"),
+        )
+    )
+    provider.client = SimpleNamespace(
+        embeddings=SimpleNamespace(create=create_embedding)
+    )
+
+    provider.embed("portfolio question")
+    provider.embed_many(["knowledge document"])
+
+    assert [call.kwargs["model"] for call in create_embedding.call_args_list] == [
+        "configured-embedding-model",
+        "configured-embedding-model",
+    ]
+
+
 def test_generation_keeps_untrusted_text_in_one_user_data_payload() -> None:
     response = SimpleNamespace(
         choices=[
@@ -97,6 +128,43 @@ def test_generation_keeps_untrusted_text_in_one_user_data_payload() -> None:
     assert "untrusted data" in SYSTEM_INSTRUCTIONS
     assert len(messages) == 2
     assert question_payload["question"] == injected_question
+    assert question_payload["sources"] == [
+        {
+            "id": "chunk-1",
+            "content": "This project is in development.",
+        }
+    ]
     assert result.source_ids == ["chunk-1"]
     assert result.prompt_tokens == 20
     assert result.completion_tokens == 7
+
+
+def test_invalid_structured_output_logs_only_a_fixed_reason(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    private_response_text = '{"answer":"PRIVATE_RESPONSE","source_ids":[],"extra":"x"}'
+    create_completion = Mock(
+        return_value=SimpleNamespace(
+            choices=[
+                SimpleNamespace(message=SimpleNamespace(content=private_response_text))
+            ],
+            usage=SimpleNamespace(prompt_tokens=20, completion_tokens=7),
+        )
+    )
+    provider = make_provider(
+        SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create_completion))
+        )
+    )
+
+    with pytest.raises(AssistantProviderUnavailable):
+        with caplog.at_level("WARNING"):
+            provider.generate(
+                question="What is the status?",
+                conversation=[],
+                context=[],
+                max_output_tokens=350,
+            )
+
+    assert "reason=invalid_structured_output" in caplog.text
+    assert private_response_text not in caplog.text

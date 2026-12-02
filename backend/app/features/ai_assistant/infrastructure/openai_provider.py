@@ -134,12 +134,15 @@ class OpenAIProvider:
         response_text = (
             response.choices[0].message.content if response.choices else None
         )
+        if not response_text:
+            logger.warning("OpenAI answer rejected: reason=empty_response")
+            raise AssistantProviderUnavailable(
+                "The assistant could not validate the provider response."
+            )
         try:
-            if not response_text:
-                raise ValueError("The provider returned an empty answer.")
             model_answer = ModelAnswer.model_validate_json(response_text)
         except (ValidationError, ValueError) as error:
-            logger.warning("OpenAI returned an invalid structured answer.")
+            logger.warning("OpenAI answer rejected: reason=invalid_structured_output")
             raise AssistantProviderUnavailable(
                 "The assistant could not validate the provider response."
             ) from error

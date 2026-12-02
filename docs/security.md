@@ -25,6 +25,9 @@
   provider-side budget as well.
 - Client addresses are HMAC-hashed with a server-side secret before storage.
   Raw addresses, questions, and chat history are not written to the database.
+- RAG diagnostics log only retrieved/relevant counts, similarity scores, and
+  fixed fallback reasons; they never log prompts, source text, identifiers, or
+  credentials.
 - Inputs and retrieved documents are treated as untrusted text. The model has
   no tools, shell, private-file, or database access.
 - The assistant only retrieves curated public Markdown, checks similarity,
