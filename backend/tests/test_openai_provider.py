@@ -92,7 +92,9 @@ def test_generation_keeps_untrusted_text_in_one_user_data_payload() -> None:
             SimpleNamespace(
                 message=SimpleNamespace(
                     content='{"answer":"The project is in development.",'
-                    '"source_ids":["chunk-1"]}'
+                    '"source_ids":["chunk-1"],'
+                    '"evidence":[{"source_id":"chunk-1",'
+                    '"quote":"This project is in development."}]}'
                 )
             )
         ],
@@ -126,6 +128,11 @@ def test_generation_keeps_untrusted_text_in_one_user_data_payload() -> None:
     question_payload = json.loads(messages[1]["content"])
     assert messages[0]["role"] == "system"
     assert "untrusted data" in SYSTEM_INSTRUCTIONS
+    assert "Faithfully paraphrase or synthesize" in SYSTEM_INSTRUCTIONS
+    assert (
+        "You may combine supported facts from multiple sources" in SYSTEM_INSTRUCTIONS
+    )
+    assert "verbatim" in SYSTEM_INSTRUCTIONS
     assert len(messages) == 2
     assert question_payload["question"] == injected_question
     assert question_payload["sources"] == [
@@ -135,6 +142,7 @@ def test_generation_keeps_untrusted_text_in_one_user_data_payload() -> None:
         }
     ]
     assert result.source_ids == ["chunk-1"]
+    assert result.evidence[0].quote == "This project is in development."
     assert result.prompt_tokens == 20
     assert result.completion_tokens == 7
 

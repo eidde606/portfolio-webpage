@@ -9,21 +9,28 @@ continues to work while the assistant reports that it is unavailable.
 
 1. Validate a question and up to eight user/assistant context messages.
 2. Reserve a per-client and global daily request slot in PostgreSQL.
-3. Generate an embedding for the question.
-4. Retrieve up to the configured number of nearest knowledge chunks.
+3. Bound model history to six messages and 2,400 characters. For clear
+   follow-ups, locally add the latest user topic and assistant response to the
+   retrieval query; standalone questions remain unchanged.
+4. Generate one embedding and retrieve up to the configured number of nearest
+   chunks created with the same configured embedding model.
 5. Ignore results below the configured similarity threshold.
-6. Ask the configured OpenAI chat model for a JSON answer grounded in the
-   remaining context.
-7. Require the answer to be an exact excerpt from a cited retrieved chunk;
-   otherwise return the explicit not-verified response.
-8. Record provider token usage and return links only for supporting chunks.
+6. Ask the configured OpenAI chat model for a concise, faithful paraphrase or
+   synthesis, with source chunk IDs for its factual claims.
+7. Require each citation to include a verbatim evidence quote from that
+   retrieved chunk, then check informative-term overlap and numeric/acronym
+   support against those quotes. Otherwise return the explicit not-verified
+   response.
+8. Record provider token usage and return links only for cited retrieved
+   chunks.
 
 The system prompt treats the question, conversation, and retrieved text as
 untrusted data. There are no tools or autonomous actions. If no relevant source
-exists, or the generated text cannot be verified against a cited source, the
-service returns an explicit not-verified answer. Answers are intentionally
-extractive rather than paraphrased so their wording can be checked against the
-curated source text.
+exists, or deterministic grounding checks fail, the service returns an
+explicit not-verified answer. These checks permit paraphrase but are not a
+general-purpose semantic entailment model; instructions continue to require
+that every factual claim be supported by the cited text. The local follow-up
+query expansion avoids an additional model request.
 
 ## Knowledge base and ingestion
 
@@ -34,9 +41,10 @@ No résumé PDF, client records, credentials, or confidential project files are
 ingested.
 
 From `backend/`, set a server-side `OPENAI_API_KEY`, configure the database,
-and run:
+apply the current schema migrations, and then run:
 
 ```sh
+alembic upgrade head
 python -m app.features.ai_assistant.ingest
 ```
 
@@ -46,7 +54,13 @@ transaction so failed ingestion does not erase the existing index. Chunk IDs
 are deterministic hashes of source, chunk position, and content, and the
 transaction replaces rather than appends rows, so repeated ingestion does not
 create duplicate chunks. It does re-embed every chunk on each run, so repeat
-ingestion incurs embedding cost. It is not run in tests or CI.
+ingestion incurs embedding cost. The index records the configured
+embedding-model name on each chunk; retrieval excludes chunks with missing or
+different model metadata rather than comparing incompatible vectors. Apply
+migrations and re-ingest the corpus after deploying this metadata change, and
+re-ingest whenever the configured embedding model changes. Existing rows are
+preserved by the metadata migration, but will not be retrieved until
+re-ingestion. Ingestion is not run in tests or CI.
 
 ## API and configuration
 
@@ -69,17 +83,18 @@ timeout and displays a real unavailable/error state; it never creates a fake
 answer.
 
 Simple English and Spanish greetings receive a fixed response without an
-embedding or generation request. For knowledge answers, source verification
-normalizes whitespace so Markdown line wrapping does not reject an otherwise
-verbatim excerpt; wording and citation checks remain strict.
+embedding or generation request. Production logs report retrieval counts,
+similarity scores, thresholds, and fixed fallback reasons, but do not log
+question text, conversation history, source contents, or client addresses.
 
 ## Evaluation dataset
 
-`backend/evaluations/portfolio_assistant_questions.json` contains 20 English
-and Spanish test questions, expected source documents, expected excerpts or
-not-verified outcomes, and prompt-injection checks. It is a review dataset,
-not an automated live runner; using it against OpenAI requires prior approval
-of the estimated provider cost.
+`backend/evaluations/portfolio_assistant_questions.json` contains 55 English
+and Spanish questions covering factual retrieval, architecture, contextual
+follow-ups, unsupported requests, and prompt injection. Each case records an
+expected source and evidence anchor or a not-verified outcome. It is an offline
+review dataset, not an automated live runner; using it against OpenAI requires
+prior approval of the provider cost.
 
 ## Local setup
 

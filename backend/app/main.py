@@ -1,4 +1,5 @@
 import logging
+import sys
 from datetime import UTC, datetime, time, timedelta
 from typing import Annotated
 
@@ -19,6 +20,14 @@ from app.features.ai_assistant.router import router as assistant_router
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    stream=sys.stdout,
+)
+logging.getLogger("app.features.ai_assistant.application.service").setLevel(
+    logging.INFO
+)
 
 app = FastAPI(title="Portfolio Assistant API", version="1.0.0")
 app.add_middleware(

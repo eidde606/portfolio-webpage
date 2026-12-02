@@ -17,9 +17,16 @@ class RetrievedChunk:
 
 
 @dataclass(frozen=True)
+class GroundingEvidence:
+    source_id: str
+    quote: str
+
+
+@dataclass(frozen=True)
 class GeneratedAnswer:
     answer: str
     source_ids: list[str]
+    evidence: list[GroundingEvidence]
     prompt_tokens: int
     completion_tokens: int
 
@@ -45,7 +52,9 @@ class AssistantRepository(Protocol):
         total_limit: int,
     ) -> bool: ...
 
-    def retrieve(self, embedding: list[float], limit: int) -> list[RetrievedChunk]: ...
+    def retrieve(
+        self, embedding: list[float], limit: int, embedding_model: str
+    ) -> list[RetrievedChunk]: ...
 
     def record_usage(
         self,
@@ -77,7 +86,10 @@ class KnowledgeEmbeddingProvider(Protocol):
 
 class KnowledgeIngestionRepository(Protocol):
     def replace_all_chunks(
-        self, chunks: list[KnowledgeChunkData], embeddings: list[list[float]]
+        self,
+        chunks: list[KnowledgeChunkData],
+        embeddings: list[list[float]],
+        embedding_model: str,
     ) -> None: ...
 
 

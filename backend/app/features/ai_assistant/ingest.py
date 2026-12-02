@@ -51,7 +51,9 @@ def main() -> None:
     embeddings = provider.embed_many([chunk.content for chunk in chunks])
     with SessionLocal() as session:
         repository = SqlAssistantRepository(session)
-        repository.replace_all_chunks(chunks, embeddings.vectors)
+        repository.replace_all_chunks(
+            chunks, embeddings.vectors, settings.embedding_model
+        )
     print(
         f"Ingested {len(chunks)} chunks from {len(documents)} documents "
         f"({embeddings.prompt_tokens} embedding tokens)."

@@ -32,3 +32,22 @@ def test_chunking_is_deterministic_and_respects_the_size_limit() -> None:
     assert len(first_run) > 1
     assert [chunk.id for chunk in first_run] == [chunk.id for chunk in second_run]
     assert all(len(chunk.content) <= 1400 for chunk in first_run)
+
+
+def test_heading_context_is_preserved_when_sections_are_split() -> None:
+    document = load_markdown_document(
+        source="architecture.md",
+        content=(
+            "# Portfolio assistant\n\n"
+            "## Retrieval design\n\n"
+            + ("The retrieval service uses vector search. " * 70)
+        ),
+        path="/about",
+    )
+
+    chunks = split_into_chunks(document)
+
+    assert len(chunks) > 1
+    assert all("# Portfolio assistant" in chunk.content for chunk in chunks)
+    assert all("## Retrieval design" in chunk.content for chunk in chunks)
+    assert all(len(chunk.content) <= 1400 for chunk in chunks)
