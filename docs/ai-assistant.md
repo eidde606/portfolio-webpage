@@ -68,6 +68,11 @@ to avoid unexpected duplicate paid requests. The frontend has its own request
 timeout and displays a real unavailable/error state; it never creates a fake
 answer.
 
+Simple English and Spanish greetings receive a fixed response without an
+embedding or generation request. For knowledge answers, source verification
+normalizes whitespace so Markdown line wrapping does not reject an otherwise
+verbatim excerpt; wording and citation checks remain strict.
+
 ## Evaluation dataset
 
 `backend/evaluations/portfolio_assistant_questions.json` contains 20 English
