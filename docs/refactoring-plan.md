@@ -1,74 +1,58 @@
-# Refactoring plan and status
+# Modernization implementation plan
 
-## Approved scope
+This plan expands the previously completed React architecture refactor into
+Portfolio 2.0. The execution baseline and per-phase status are maintained in
+[modernization-progress.md](modernization-progress.md).
 
-- Preserve the React 18, JavaScript, Create React App stack and existing routes,
-  content, and visual behavior.
-- Establish feature-first frontend ownership with closed dependency direction.
-- Isolate contact validation/orchestration from EmailJS infrastructure.
-- Keep the existing hosted AI assistant and Netlify-compatible static output.
-- Do not create a backend, remove legacy items, deploy, push, or change
-  production infrastructure.
+## Ordered implementation
 
-## Completed
+1. **Prepare the repository:** preserve user files, record the CRA baseline,
+   create `refactor/portfolio-v2`, and write this plan. Complete.
+2. **Modernize the frontend toolchain:** migrate CRA to Vite, JavaScript to
+   strict TypeScript, Jest to Vitest/React Testing Library, and add lint/format
+   and type-check scripts. Verify route parity before replacing CRA.
+3. **Retain and enforce feature boundaries:** migrate the existing app shell,
+   features, shared content, and contact/AI adapters into typed modules; check
+   for cycles and direct presentation-to-infrastructure imports.
+4. **Redesign the site:** introduce a small CSS-token system and build
+   responsive navigation, page sections, project cards, case studies, forms,
+   and AI assistant UI without a UI framework or animation library.
+5. **Update verified content:** add the supplied education history and
+   engineering positioning. Keep unverified claims, screenshots, metrics,
+   links, and project completion status clearly absent or marked.
+6. **Create case studies:** feature the four named projects, preserve relevant
+   existing projects, and distinguish implemented work from plans.
+7. **Build the native assistant:** create a FastAPI modular monolith, curated
+   Markdown knowledge, PostgreSQL/pgvector persistence, explicit retrieval and
+   response services, and mocked offline tests. Do not call paid APIs.
+8. **Harden contact:** preserve the existing EmailJS integration, add
+   accessible validation/loading/error states, and document provider-side
+   abuse settings.
+9. **Review security and dependencies:** keep secrets server-side, configure
+   CORS/limits, review package advisories, and obtain approval before removing
+   uncertain legacy Firebase or asset functionality.
+10. **Add quality automation:** test frontend behavior and backend services,
+    validate architecture, and configure GitHub Actions without deployment.
+11. **Finish SEO and accessibility:** add metadata, semantic UI, focus/reduced
+    motion, practical image/font loading, and site-origin configuration.
+12. **Prepare deployment:** configure Vite/Netlify and a backend Docker
+    workflow for future use only. No hosting resources or DNS/domain settings
+    are changed.
+13. **Document and verify:** update the requested architecture, design,
+    testing, deployment, security, AI, and junior-friendly guides; run the
+    available checks and report browser/credential limitations.
 
-1. Created and switched to `refactor/feature-layered-architecture` from `main`.
-2. Added baseline and regression coverage before the structural migration.
-3. Moved active pages, styles, and used assets into `src/features`; moved app
-   shell, providers, and shared UI/config into their corresponding folders.
-4. Split homepage, profile, portfolio, social, contact, and site metadata from
-   `content_option.js`.
-5. Added contact domain validation, an application form hook/use case, and an
-   injected EmailJS adapter. Validation and provider failures are visible in
-   the form without exposing provider details.
-6. Isolated theme storage, assistant URL configuration, and the retained
-   Firebase chat adapter behind infrastructure boundaries.
-7. Added a project-level architecture checker and disabled Jest Watchman use
-   through the package test command (no global configuration changes).
-8. Replaced starter metadata, added a portfolio favicon, and added a Netlify
-   SPA fallback while retaining the existing build command/output.
-9. Added setup, testing, architecture, and deployment documentation.
+## Implementation constraints
 
-## Retained cleanup candidates — approval required
-
-No candidate below was deleted.
-
-| Candidate | Evidence | Possible follow-up |
-|---|---|---|
-| Firebase chat (`src/features/chat/**`), Firebase and `react-firebase-hooks` dependencies | The chat route is disabled; the code has no active application entry point. | Confirm whether chat should be removed, retained, or re-enabled before removing Firebase client code/dependencies. |
-| Firebase Functions package (`my-functions/**`) and Firebase entries in `firebase.json` | `my-functions/index.js` is empty; one configured `functions` source directory does not exist. | Confirm whether Firebase Functions deployment is still intended before deleting package/configuration. No backend was created or deployed. |
-| `src/features/chat/presentation/FloatingChatButton.js` | No application references; former stylesheet import pointed to a missing file. | Remove if the standalone legacy chat button is not needed. |
-| `src/reportWebVitals.js` and `web-vitals` | The report function is not imported by the application entry point. | Remove the unused reporting file/dependency if metrics are not required. |
-| `openai` and `nodemailer` root dependencies | No current source imports use these packages; the AI UI embeds a hosted assistant. | Remove after confirming no external script/tool relies on them. |
-| `response.txt` | No application source or configuration references this tracked root file. | Confirm its purpose before removing it. |
-| Unreferenced assets under `src/assets/` | Current application imports use only feature-owned active images/resume files. | Confirm these files are obsolete before deletion: `documents/Eddie_Resume_Updated.pdf`, `documents/resume.pdf`, `images/eddieanime3.jpg`, `gameHub.png`, `logo.svg`, `newlogo.png`, `newlogo2.png`, `newlogo3.png`, `page.gif`, `pelukita.png`, `portfolio.png`, `portfolio2.png`, `reservation .png`, `todoList.png`, `updateResume.png`, and `vacation.png`. |
-
-The existing GitHub Pages scripts remain unchanged. `gh-pages` is not installed,
-so those scripts are not a supported deployment path; Netlify deployment uses
-the documented build/publish settings instead.
-
-## Environment/history review
-
-The current app has no OpenAI environment-variable reference; it uses only
-Create-React-App's `PUBLIC_URL` for the router basename. The ignored local
-`.env` was not modified; only variable names were checked, never their values.
-Git history contains earlier frontend
-references to `process.env.REACT_APP_OPENAI_API_KEY`; historical tracked `.env`
-content contained only non-secret build flags, not that API key. A frontend
-environment reference could have exposed a configured value in a published
-bundle at that time. No Git history was rewritten. Verify/rotate any key that
-was actually configured in past deployments if exposure is suspected.
-
-## Verification and remaining limitations
-
-- Regression tests cover existing routes, portfolio links, contact validation,
-  EmailJS mapping/failure handling, and responsive AI iframe sizing.
-- `npm run check:architecture` validates local imports, dependency direction,
-  and circular dependencies.
-- `npm run build` validates the production CRA output, including Netlify
-  redirects.
-- No browser automation or installed browser is available in this environment.
-  Responsive behavior is covered by component tests, but visual desktop/mobile
-  review remains a manual follow-up.
-- Existing CRA/Browserslist deprecation/outdated-database warnings remain
-  unrelated to the refactor.
+- Preserve the existing React application behavior and public routes during
+  migration; retain redirects for `/portfolio` and `/ai` as appropriate.
+- Use a feature only where it has a clear responsibility; do not add empty
+  layers, repositories for static content, global state libraries, or AI
+  orchestration frameworks.
+- Keep all API keys server-side. Do not run live AI calls, publish services,
+  incur costs, or deploy without explicit approval.
+- Do not edit the user-local `.env`, delete uncertain files/assets, rewrite
+  history, push, or merge.
+- The old OpenAI frontend dependency and historical environment reference are
+  reviewed in `docs/security.md` when that guide is added; no secret values are
+  included in repository documentation.
