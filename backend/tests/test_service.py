@@ -221,6 +221,10 @@ def test_ai_marketing_studio_technology_question_uses_verified_project_stack() -
         path="/projects/ai-marketing-studio",
     )
     [chunk] = split_into_chunks(document)
+    stack_quote = (
+        "Its stated technology choices are React, TypeScript, FastAPI, PostgreSQL, "
+        "SQLAlchemy, Alembic, and LLM APIs."
+    )
     retrieved_chunk = RetrievedChunk(
         id=chunk.id,
         source=chunk.source,
@@ -232,9 +236,9 @@ def test_ai_marketing_studio_technology_question_uses_verified_project_stack() -
     provider = FakeProvider(
         source_ids=[chunk.id],
         answer=(
-            "The project's stated technology choices are React, TypeScript, FastAPI, "
-            "PostgreSQL, SQLAlchemy, Alembic, and LLM APIs."
+            "React, TypeScript, FastAPI, PostgreSQL, SQLAlchemy, Alembic, and LLM APIs."
         ),
+        evidence=[GroundingEvidence(source_id=chunk.id, quote=stack_quote)],
     )
     service = AssistantService(
         FakeRepository([retrieved_chunk]), provider, make_settings()
@@ -262,6 +266,10 @@ def test_ai_marketing_studio_technology_question_rejects_unsupported_claim() -> 
         path="/projects/ai-marketing-studio",
     )
     [chunk] = split_into_chunks(document)
+    stack_quote = (
+        "Its stated technology choices are React, TypeScript, FastAPI, PostgreSQL, "
+        "SQLAlchemy, Alembic, and LLM APIs."
+    )
     retrieved_chunk = RetrievedChunk(
         id=chunk.id,
         source=chunk.source,
@@ -273,9 +281,10 @@ def test_ai_marketing_studio_technology_question_rejects_unsupported_claim() -> 
     provider = FakeProvider(
         source_ids=[chunk.id],
         answer=(
-            "The project's stated technology choices are React, TypeScript, FastAPI, "
-            "PostgreSQL, SQLAlchemy, Alembic, and LLM APIs, with 100 customers."
+            "React, TypeScript, FastAPI, PostgreSQL 16, SQLAlchemy, Alembic, and "
+            "LLM APIs."
         ),
+        evidence=[GroundingEvidence(source_id=chunk.id, quote=stack_quote)],
     )
     service = AssistantService(
         FakeRepository([retrieved_chunk]), provider, make_settings()

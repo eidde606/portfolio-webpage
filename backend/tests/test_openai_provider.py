@@ -133,6 +133,8 @@ def test_generation_keeps_untrusted_text_in_one_user_data_payload() -> None:
         "You may combine supported facts from multiple sources" in SYSTEM_INSTRUCTIONS
     )
     assert "verbatim" in SYSTEM_INSTRUCTIONS
+    assert "quotes must collectively contain every technology" in SYSTEM_INSTRUCTIONS
+    assert "Omit provider names, versions, or acronyms" in SYSTEM_INSTRUCTIONS
     assert len(messages) == 2
     assert question_payload["question"] == injected_question
     assert question_payload["sources"] == [
