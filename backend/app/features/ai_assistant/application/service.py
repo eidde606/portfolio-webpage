@@ -2,6 +2,7 @@ import hmac
 import logging
 import re
 import unicodedata
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 
@@ -99,6 +100,7 @@ _GROUNDING_STOP_WORDS = {
 }
 _GROUNDING_TRANSLATIONS = {
     "arquitectura": "architecture",
+    "aplicacion": "application",
     "completada": "completed",
     "completado": "completed",
     "desarrollo": "development",
@@ -120,12 +122,24 @@ _NUMBER_WORDS = re.compile(
     r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|"
     r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|"
     r"eighteen|nineteen|twenty|hundred|thousand|million|billion|"
-    r"uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|"
+    r"uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|"
     r"cien|mil|millon|millones)\b"
 )
+_SPANISH_ONCE = re.compile(r"\buna\s+vez(?:es)?\b")
 MAX_CONVERSATION_MESSAGES = 6
 MAX_CONVERSATION_CHARACTERS = 2400
 MIN_GROUNDING_TERM_COVERAGE = 0.45
+
+
+@dataclass(frozen=True)
+class _GroundingResult:
+    failed_checks: tuple[str, ...]
+    term_coverage: float
+    unsupported_anchor_count: int
+
+    @property
+    def is_grounded(self) -> bool:
+        return not self.failed_checks
 
 
 class AssistantService:
@@ -242,9 +256,7 @@ class AssistantService:
             and len(supporting_chunks) == len(cited_ids)
             and not invalid_evidence
         )
-        if not has_evidence_for_every_citation or not self._is_grounded(
-            answer_text, supporting_chunks, evidence_by_id
-        ):
+        if not has_evidence_for_every_citation:
             if not answer_text:
                 reason = "empty_generated_answer"
             elif not generated.source_ids:
@@ -259,6 +271,31 @@ class AssistantService:
                 "Assistant fallback: reason=%s retrieved_chunks=%d "
                 "relevant_chunks=%d generated_citations=%d",
                 reason,
+                len(retrieved_chunks),
+                len(relevant_chunks),
+                len(generated.source_ids),
+            )
+            return AssistantAnswer(answer=NO_ANSWER, sources=[])
+
+        if not answer_text:
+            logger.info(
+                "Assistant fallback: reason=empty_generated_answer "
+                "retrieved_chunks=%d relevant_chunks=%d generated_citations=%d",
+                len(retrieved_chunks),
+                len(relevant_chunks),
+                len(generated.source_ids),
+            )
+            return AssistantAnswer(answer=NO_ANSWER, sources=[])
+
+        grounding = self._is_grounded(answer_text, supporting_chunks, evidence_by_id)
+        if not grounding.is_grounded:
+            logger.info(
+                "Assistant fallback: reason=%s term_coverage=%.3f "
+                "unsupported_anchor_count=%d retrieved_chunks=%d "
+                "relevant_chunks=%d generated_citations=%d",
+                ",".join(grounding.failed_checks),
+                grounding.term_coverage,
+                grounding.unsupported_anchor_count,
                 len(retrieved_chunks),
                 len(relevant_chunks),
                 len(generated.source_ids),
@@ -323,9 +360,13 @@ class AssistantService:
         answer: str,
         cited_chunks: list[RetrievedChunk],
         evidence_by_id: dict[str, list[str]],
-    ) -> bool:
+    ) -> _GroundingResult:
         if not answer:
-            return False
+            return _GroundingResult(
+                failed_checks=("low_term_coverage",),
+                term_coverage=0.0,
+                unsupported_anchor_count=0,
+            )
 
         source_text = " ".join(chunk.content for chunk in cited_chunks).casefold()
         evidence_text = " ".join(
@@ -336,9 +377,9 @@ class AssistantService:
         answer_terms = AssistantService._grounding_terms(answer)
         source_terms = AssistantService._grounding_terms(evidence_text)
         if not answer_terms:
-            return False
-
-        coverage = len(answer_terms & source_terms) / len(answer_terms)
+            coverage = 0.0
+        else:
+            coverage = len(answer_terms & source_terms) / len(answer_terms)
         normalized_evidence = (
             unicodedata.normalize("NFKD", evidence_text.casefold())
             .encode("ascii", "ignore")
@@ -353,9 +394,10 @@ class AssistantService:
             .decode("ascii")
         )
         numeric_anchors.extend(_NUMBER_WORDS.findall(normalized_answer))
+        numeric_anchors.extend(_SPANISH_ONCE.findall(normalized_answer))
         acronym_anchors = re.findall(r"\b[A-Z][A-Z0-9]{1,}\b", answer)
-        anchors_supported = all(
-            anchor.casefold() in normalized_evidence
+        unsupported_anchor_count = sum(
+            anchor.casefold() not in normalized_evidence
             for anchor in numeric_anchors + acronym_anchors
         )
         contradicts_explicitly_missing_experience = (
@@ -366,10 +408,17 @@ class AssistantService:
                 answer.casefold(),
             )
         )
-        return (
-            coverage >= MIN_GROUNDING_TERM_COVERAGE
-            and anchors_supported
-            and not contradicts_explicitly_missing_experience
+        failed_checks = []
+        if coverage < MIN_GROUNDING_TERM_COVERAGE:
+            failed_checks.append("low_term_coverage")
+        if unsupported_anchor_count:
+            failed_checks.append("unsupported_numeric_or_acronym_claim")
+        if contradicts_explicitly_missing_experience:
+            failed_checks.append("experience_claim_conflict")
+        return _GroundingResult(
+            failed_checks=tuple(failed_checks),
+            term_coverage=coverage,
+            unsupported_anchor_count=unsupported_anchor_count,
         )
 
     @staticmethod

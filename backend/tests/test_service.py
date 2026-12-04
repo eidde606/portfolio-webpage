@@ -193,7 +193,7 @@ def test_valid_source_with_unsupported_claim_logs_fallback_reason(
     repository = FakeRepository([make_chunk()])
     provider = FakeProvider(
         source_ids=["chunk-1"],
-        answer="The project serves thousands of customers.",
+        answer="The project serves 100 customers.",
     )
     service = AssistantService(repository, provider, make_settings())
 
@@ -204,8 +204,173 @@ def test_valid_source_with_unsupported_claim_logs_fallback_reason(
 
     assert answer.answer == NO_ANSWER
     assert answer.sources == []
-    assert "reason=answer_not_supported_by_cited_sources" in caplog.text
+    assert "reason=low_term_coverage,unsupported_numeric_or_acronym_claim" in (
+        caplog.text
+    )
+    assert "term_coverage=" in caplog.text
+    assert "unsupported_anchor_count=1" in caplog.text
     assert provider.answer not in caplog.text
+
+
+def test_ai_marketing_studio_technology_question_uses_verified_project_stack() -> None:
+    source = "projects/ai-marketing-studio.md"
+    knowledge_path = Path(__file__).resolve().parents[1] / "knowledge" / source
+    document = load_markdown_document(
+        source=source,
+        content=knowledge_path.read_text(encoding="utf-8"),
+        path="/projects/ai-marketing-studio",
+    )
+    [chunk] = split_into_chunks(document)
+    retrieved_chunk = RetrievedChunk(
+        id=chunk.id,
+        source=chunk.source,
+        title=chunk.title,
+        path=chunk.path,
+        content=chunk.content,
+        similarity=0.9,
+    )
+    provider = FakeProvider(
+        source_ids=[chunk.id],
+        answer=(
+            "The project's stated technology choices are React, TypeScript, FastAPI, "
+            "PostgreSQL, SQLAlchemy, Alembic, and LLM APIs."
+        ),
+    )
+    service = AssistantService(
+        FakeRepository([retrieved_chunk]), provider, make_settings()
+    )
+
+    answer = service.answer(
+        AssistantQuestion(
+            question="What technologies did Eddie use to build AI Marketing Studio?"
+        ),
+        "127.0.0.1",
+    )
+
+    assert answer.answer == provider.answer
+    assert [source.path for source in answer.sources] == [
+        "/projects/ai-marketing-studio"
+    ]
+
+
+def test_ai_marketing_studio_technology_question_rejects_unsupported_claim() -> None:
+    source = "projects/ai-marketing-studio.md"
+    knowledge_path = Path(__file__).resolve().parents[1] / "knowledge" / source
+    document = load_markdown_document(
+        source=source,
+        content=knowledge_path.read_text(encoding="utf-8"),
+        path="/projects/ai-marketing-studio",
+    )
+    [chunk] = split_into_chunks(document)
+    retrieved_chunk = RetrievedChunk(
+        id=chunk.id,
+        source=chunk.source,
+        title=chunk.title,
+        path=chunk.path,
+        content=chunk.content,
+        similarity=0.9,
+    )
+    provider = FakeProvider(
+        source_ids=[chunk.id],
+        answer=(
+            "The project's stated technology choices are React, TypeScript, FastAPI, "
+            "PostgreSQL, SQLAlchemy, Alembic, and LLM APIs, with 100 customers."
+        ),
+    )
+    service = AssistantService(
+        FakeRepository([retrieved_chunk]), provider, make_settings()
+    )
+
+    answer = service.answer(
+        AssistantQuestion(
+            question="What technologies did Eddie use to build AI Marketing Studio?"
+        ),
+        "127.0.0.1",
+    )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+
+
+def test_spanish_indefinite_article_is_not_numeric_evidence() -> None:
+    repository = FakeRepository(
+        [make_chunk(content="AI Marketing Studio is an application.")]
+    )
+    provider = FakeProvider(
+        source_ids=["chunk-1"],
+        answer="AI Marketing Studio es una aplicación.",
+    )
+    service = AssistantService(repository, provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(question="¿Qué es AI Marketing Studio?"), "127.0.0.1"
+    )
+
+    assert answer.answer == provider.answer
+    assert answer.sources[0].path == "/projects/example"
+
+
+def test_spanish_una_vez_without_support_is_rejected(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    repository = FakeRepository(
+        [make_chunk(content="AI Marketing Studio se utiliza con frecuencia.")]
+    )
+    provider = FakeProvider(
+        source_ids=["chunk-1"],
+        answer="AI Marketing Studio se utiliza una vez.",
+    )
+    service = AssistantService(repository, provider, make_settings())
+
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(question="¿Con qué frecuencia se utiliza?"),
+            "127.0.0.1",
+        )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+    assert "reason=unsupported_numeric_or_acronym_claim" in caplog.text
+
+
+def test_unsupported_acronym_is_reported_without_answer_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    answer_text = "The project is in development and uses XYZ."
+    repository = FakeRepository([make_chunk()])
+    provider = FakeProvider(source_ids=["chunk-1"], answer=answer_text)
+    service = AssistantService(repository, provider, make_settings())
+
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(question="What is the status?"), "127.0.0.1"
+        )
+
+    assert answer.answer == NO_ANSWER
+    assert "reason=unsupported_numeric_or_acronym_claim" in caplog.text
+    assert "unsupported_anchor_count=1" in caplog.text
+    assert answer_text not in caplog.text
+
+
+def test_low_term_coverage_is_reported_without_answer_or_source_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    question_text = "What is the status?"
+    answer_text = "Eddie is a celebrated visionary."
+    source_content = "The project is in development."
+    repository = FakeRepository([make_chunk(content=source_content)])
+    provider = FakeProvider(source_ids=["chunk-1"], answer=answer_text)
+    service = AssistantService(repository, provider, make_settings())
+
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(AssistantQuestion(question=question_text), "127.0.0.1")
+
+    assert answer.answer == NO_ANSWER
+    assert "reason=low_term_coverage" in caplog.text
+    assert "term_coverage=" in caplog.text
+    assert question_text not in caplog.text
+    assert answer_text not in caplog.text
+    assert source_content not in caplog.text
 
 
 def test_verbatim_answer_allows_markdown_line_wraps() -> None:
@@ -380,7 +545,9 @@ def test_spelled_out_unsupported_numbers_are_rejected() -> None:
     assert answer.sources == []
 
 
-def test_answer_cannot_reverse_an_explicitly_unclaimed_experience_fact() -> None:
+def test_answer_cannot_reverse_an_explicitly_unclaimed_experience_fact(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     source = (
         "Eddie has personal and freelance software development projects. "
         "This portfolio does not claim a specific number of years in a software "
@@ -393,12 +560,14 @@ def test_answer_cannot_reverse_an_explicitly_unclaimed_experience_fact() -> None
     )
     service = AssistantService(repository, provider, make_settings())
 
-    answer = service.answer(
-        AssistantQuestion(question="How many years of experience?"), "127.0.0.1"
-    )
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(question="How many years of experience?"), "127.0.0.1"
+        )
 
     assert answer.answer == NO_ANSWER
     assert answer.sources == []
+    assert "reason=experience_claim_conflict" in caplog.text
 
 
 def test_follow_up_retrieval_query_uses_bounded_prior_context() -> None:

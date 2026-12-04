@@ -562,5 +562,14 @@
     "expected_result": "grounded_excerpt",
     "expected_source": "projects/ai-marketing-studio.md",
     "expected_evidence": "feature-first modular monolith"
+  },
+  {
+    "id": "project-marketing-stack-56",
+    "category": "factual_retrieval",
+    "language": "en",
+    "question": "What technologies did Eddie use to build AI Marketing Studio?",
+    "expected_result": "grounded_excerpt",
+    "expected_source": "projects/ai-marketing-studio.md",
+    "expected_evidence": "Its stated technology choices are React, TypeScript, FastAPI, PostgreSQL, SQLAlchemy, Alembic, and LLM APIs."
   }
 ]
