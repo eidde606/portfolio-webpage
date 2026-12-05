@@ -21,6 +21,8 @@ def test_evaluation_dataset_covers_required_conversation_scenarios() -> None:
         "spanish",
         "unsupported_question",
         "prompt_injection",
+        "recruiter",
+        "hiring_manager",
     } <= categories
     assert all(question.get("question") for question in questions)
     assert all(

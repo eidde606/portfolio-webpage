@@ -212,7 +212,9 @@ def test_valid_source_with_unsupported_claim_logs_fallback_reason(
     assert provider.answer not in caplog.text
 
 
-def test_ai_marketing_studio_technology_question_uses_verified_project_stack() -> None:
+def test_ai_marketing_studio_technology_question_uses_verified_project_stack(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     source = "projects/ai-marketing-studio.md"
     knowledge_path = Path(__file__).resolve().parents[1] / "knowledge" / source
     document = load_markdown_document(
@@ -236,28 +238,40 @@ def test_ai_marketing_studio_technology_question_uses_verified_project_stack() -
     provider = FakeProvider(
         source_ids=[chunk.id],
         answer=(
-            "React, TypeScript, FastAPI, PostgreSQL, SQLAlchemy, Alembic, and LLM APIs."
+            "AI Marketing Studio: React, TypeScript, FastAPI, PostgreSQL, SQLAlchemy, "
+            "Alembic, and LLM APIs."
         ),
         evidence=[GroundingEvidence(source_id=chunk.id, quote=stack_quote)],
     )
     service = AssistantService(
         FakeRepository([retrieved_chunk]), provider, make_settings()
     )
+    request_id = "test-request-id"
+    question_text = "What technologies did Eddie use to build AI Marketing Studio?"
 
-    answer = service.answer(
-        AssistantQuestion(
-            question="What technologies did Eddie use to build AI Marketing Studio?"
-        ),
-        "127.0.0.1",
-    )
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(question=question_text),
+            "127.0.0.1",
+            request_id=request_id,
+        )
 
     assert answer.answer == provider.answer
     assert [source.path for source in answer.sources] == [
         "/projects/ai-marketing-studio"
     ]
+    assert "reason=unsupported_numeric_or_acronym_claim" not in caplog.text
+    assert f"request_id={request_id}" in caplog.text
+    assert "retrieval_duration_ms=" in caplog.text
+    assert "generation_duration_ms=" in caplog.text
+    assert "validation_duration_ms=" in caplog.text
+    assert "embedding_prompt_tokens=4" in caplog.text
+    assert question_text not in caplog.text
 
 
-def test_ai_marketing_studio_technology_question_rejects_unsupported_claim() -> None:
+def test_ai_marketing_studio_technology_question_rejects_unsupported_claim(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     source = "projects/ai-marketing-studio.md"
     knowledge_path = Path(__file__).resolve().parents[1] / "knowledge" / source
     document = load_markdown_document(
@@ -290,15 +304,129 @@ def test_ai_marketing_studio_technology_question_rejects_unsupported_claim() -> 
         FakeRepository([retrieved_chunk]), provider, make_settings()
     )
 
-    answer = service.answer(
-        AssistantQuestion(
-            question="What technologies did Eddie use to build AI Marketing Studio?"
-        ),
-        "127.0.0.1",
-    )
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(
+                question="What technologies did Eddie use to build AI Marketing Studio?"
+            ),
+            "127.0.0.1",
+        )
 
     assert answer.answer == NO_ANSWER
     assert answer.sources == []
+    assert "reason=unsupported_numeric_or_acronym_claim" in caplog.text
+    assert "citation_evidence_valid=true" in caplog.text
+    assert "generation_completion_tokens=8" in caplog.text
+
+
+def test_ai_marketing_stack_does_not_accept_an_unlisted_technology(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    source = "projects/ai-marketing-studio.md"
+    knowledge_path = Path(__file__).resolve().parents[1] / "knowledge" / source
+    document = load_markdown_document(
+        source=source,
+        content=knowledge_path.read_text(encoding="utf-8"),
+        path="/projects/ai-marketing-studio",
+    )
+    [chunk] = split_into_chunks(document)
+    evidence_quote = (
+        "AI Marketing Studio is an AI-enabled marketing platform intended to help "
+        "small businesses plan and draft marketing content. Its stated technology "
+        "choices are React, TypeScript, FastAPI, PostgreSQL, SQLAlchemy, Alembic, "
+        "and LLM APIs."
+    )
+    retrieved_chunk = RetrievedChunk(
+        id=chunk.id,
+        source=chunk.source,
+        title=chunk.title,
+        path=chunk.path,
+        content=chunk.content,
+        similarity=0.9,
+    )
+    provider = FakeProvider(
+        source_ids=[chunk.id],
+        answer=(
+            "React, TypeScript, FastAPI, PostgreSQL, SQLAlchemy, Alembic, LLM APIs, "
+            "and Django."
+        ),
+        evidence=[GroundingEvidence(source_id=chunk.id, quote=evidence_quote)],
+    )
+    service = AssistantService(
+        FakeRepository([retrieved_chunk]), provider, make_settings()
+    )
+
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(
+                question="What technologies did Eddie use to build AI Marketing Studio?"
+            ),
+            "127.0.0.1",
+        )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+    assert "reason=unsupported_stack_item" in caplog.text
+    assert "unsupported_stack_item_count=1" in caplog.text
+    assert "rejected_anchor_fingerprints=" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("answer_text", "source_text"),
+    [
+        ("A.I. supports the system.", "Artificial intelligence supports the system."),
+        (
+            "The API is documented.",
+            "The application programming interface is documented.",
+        ),
+        (
+            "REST supports the endpoint.",
+            "Representational state transfer supports the endpoint.",
+        ),
+        (
+            "LLMs answer questions.",
+            "Large language models answer questions.",
+        ),
+        (
+            "RAG improves retrieval.",
+            "Retrieval-augmented generation improves retrieval.",
+        ),
+        ("SaaS serves customers.", "Software as a service serves customers."),
+        ("SQL powers reports.", "Structured query language powers reports."),
+    ],
+)
+def test_explicit_acronym_expansions_are_grounded(
+    answer_text: str,
+    source_text: str,
+) -> None:
+    repository = FakeRepository([make_chunk(content=source_text)])
+    provider = FakeProvider(source_ids=["chunk-1"], answer=answer_text)
+    service = AssistantService(repository, provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(question="What does the source say?"), "127.0.0.1"
+    )
+
+    assert answer.answer == answer_text
+    assert answer.sources[0].path == "/projects/example"
+
+
+def test_numeric_technology_versions_are_supported_only_when_quoted() -> None:
+    source_text = "The project uses PostgreSQL 16 and GPT-4o."
+    repository = FakeRepository([make_chunk(content=source_text)])
+    provider = FakeProvider(
+        source_ids=["chunk-1"],
+        answer="The project uses PostgreSQL 16 and GPT-4o.",
+    )
+    service = AssistantService(repository, provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(question="What technology versions are listed?"),
+        "127.0.0.1",
+    )
+
+    assert answer.answer == provider.answer
+    assert answer.sources[0].path == "/projects/example"
 
 
 def test_spanish_indefinite_article_is_not_numeric_evidence() -> None:
@@ -577,6 +705,59 @@ def test_answer_cannot_reverse_an_explicitly_unclaimed_experience_fact(
     assert answer.answer == NO_ANSWER
     assert answer.sources == []
     assert "reason=experience_claim_conflict" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("answer_text", "failure_reason"),
+    [
+        (
+            "Eddie has personal and freelance software development projects and "
+            "worked at Google.",
+            "unsupported_employment_claim",
+        ),
+        (
+            "Eddie has personal and freelance software development projects and "
+            "holds an AWS certification.",
+            "unsupported_credential_claim",
+        ),
+    ],
+)
+def test_unverified_employment_and_credentials_are_rejected(
+    answer_text: str,
+    failure_reason: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    source = "professional-profile.md"
+    knowledge_path = Path(__file__).resolve().parents[1] / "knowledge" / source
+    content = knowledge_path.read_text(encoding="utf-8")
+    document = load_markdown_document(
+        source=source,
+        content=content,
+        path="/about",
+    )
+    [chunk] = split_into_chunks(document)
+    retrieved_chunk = RetrievedChunk(
+        id=chunk.id,
+        source=chunk.source,
+        title=chunk.title,
+        path=chunk.path,
+        content=chunk.content,
+        similarity=0.9,
+    )
+    provider = FakeProvider(source_ids=[chunk.id], answer=answer_text)
+    service = AssistantService(
+        FakeRepository([retrieved_chunk]), provider, make_settings()
+    )
+
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(question="What professional background does Eddie have?"),
+            "127.0.0.1",
+        )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+    assert failure_reason in caplog.text
 
 
 def test_follow_up_retrieval_query_uses_bounded_prior_context() -> None:
