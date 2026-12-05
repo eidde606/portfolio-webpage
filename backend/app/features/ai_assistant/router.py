@@ -16,4 +16,8 @@ def ask_assistant(
     assistant: Annotated[AssistantService, Depends(get_assistant_service)],
 ) -> AssistantAnswer:
     client_address = request.client.host if request.client else "unknown"
-    return assistant.answer(payload, client_address)
+    return assistant.answer(
+        payload,
+        client_address,
+        request_id=getattr(request.state, "request_id", None),
+    )

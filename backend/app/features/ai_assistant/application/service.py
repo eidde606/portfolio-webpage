@@ -2,8 +2,11 @@ import hmac
 import logging
 import re
 import unicodedata
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
+from time import perf_counter
+from uuid import uuid4
 
 from app.core.config import Settings
 from app.features.ai_assistant.application.contracts import (
@@ -99,6 +102,7 @@ _GROUNDING_STOP_WORDS = {
 }
 _GROUNDING_TRANSLATIONS = {
     "arquitectura": "architecture",
+    "aplicacion": "application",
     "completada": "completed",
     "completado": "completed",
     "desarrollo": "development",
@@ -120,12 +124,55 @@ _NUMBER_WORDS = re.compile(
     r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|"
     r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|"
     r"eighteen|nineteen|twenty|hundred|thousand|million|billion|"
-    r"uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|"
+    r"uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|"
     r"cien|mil|millon|millones)\b"
+)
+_SPANISH_ONCE = re.compile(r"\buna\s+vez(?:es)?\b")
+_ACRONYM_EXPANSIONS = {
+    "ai": ("artificial intelligence",),
+    "api": ("application programming interface", "application programming interfaces"),
+    "llm": ("large language model", "large language models"),
+    "rag": ("retrieval augmented generation",),
+    "rest": ("representational state transfer",),
+    "saas": ("software as a service",),
+    "sql": ("structured query language",),
+}
+_ACRONYM_PLURALS = {"ai": "ais", "api": "apis", "llm": "llms", "sql": "sqls"}
+_STACK_QUESTION_PATTERN = re.compile(
+    r"\b(?:tech(?:nology|nologies)|stack|frameworks?|libraries|"
+    r"programming languages|languages|tools)\b",
+    re.IGNORECASE,
+)
+_EMPLOYMENT_CLAIM_PATTERN = re.compile(
+    r"\b(?:worked|employed|interned|joined)\s+(?:at|for|by)\s+"
+    r"(?P<employer>[A-Z][A-Za-z0-9&.-]*(?:\s+[A-Z][A-Za-z0-9&.-]*){0,3})"
+)
+_CREDENTIAL_CLAIM_PATTERN = re.compile(
+    r"\b(?:has|holds?|earned|obtained|received|is)\b.{0,40}"
+    r"\b(?:certified|certification|credential|license|licensure)\b",
+    re.IGNORECASE,
+)
+_CREDENTIAL_NEGATION_PATTERN = re.compile(
+    r"\b(?:no|not|never|without|does not|doesn't)\b.{0,40}"
+    r"\b(?:certified|certification|credential|license|licensure)\b",
+    re.IGNORECASE,
 )
 MAX_CONVERSATION_MESSAGES = 6
 MAX_CONVERSATION_CHARACTERS = 2400
 MIN_GROUNDING_TERM_COVERAGE = 0.45
+
+
+@dataclass(frozen=True)
+class _GroundingResult:
+    failed_checks: tuple[str, ...]
+    term_coverage: float
+    unsupported_anchor_count: int
+    unsupported_stack_item_count: int = 0
+    rejected_anchor_fingerprints: tuple[str, ...] = ()
+
+    @property
+    def is_grounded(self) -> bool:
+        return not self.failed_checks
 
 
 class AssistantService:
@@ -140,9 +187,18 @@ class AssistantService:
         self.settings = settings
 
     def answer(
-        self, question: AssistantQuestion, client_address: str
+        self,
+        question: AssistantQuestion,
+        client_address: str,
+        request_id: str | None = None,
     ) -> AssistantAnswer:
+        request_id = request_id or uuid4().hex
+        request_started = perf_counter()
         if not self.provider.is_configured:
+            logger.warning(
+                "Assistant request rejected: request_id=%s reason=provider_unavailable",
+                request_id,
+            )
             raise AssistantProviderUnavailable(
                 "The assistant is not configured with an AI provider."
             )
@@ -160,37 +216,69 @@ class AssistantService:
             self.settings.max_daily_requests_total,
         )
         if not request_reserved:
+            logger.info(
+                "Assistant request rejected: request_id=%s reason=usage_limit",
+                request_id,
+            )
             raise UsageLimitExceeded
 
         greeting = self._greeting_response(question.question)
         if greeting:
-            logger.info("Assistant handled a greeting without retrieval.")
+            logger.info(
+                "Assistant handled greeting: request_id=%s total_duration_ms=%.2f",
+                request_id,
+                (perf_counter() - request_started) * 1000,
+            )
             return AssistantAnswer(answer=greeting, sources=[])
 
         conversation = self._bounded_conversation(question.conversation)
         retrieval_query = self._retrieval_query(question.question, conversation)
-        embedded_question = self.provider.embed(retrieval_query)
+        embedding_started = perf_counter()
+        try:
+            embedded_question = self.provider.embed(retrieval_query)
+        except AssistantProviderUnavailable:
+            logger.warning(
+                "Assistant embedding failed: request_id=%s "
+                "duration_ms=%.2f total_duration_ms=%.2f",
+                request_id,
+                (perf_counter() - embedding_started) * 1000,
+                (perf_counter() - request_started) * 1000,
+            )
+            raise
+        embedding_duration_ms = (perf_counter() - embedding_started) * 1000
         self.repository.record_usage(
             usage_date, client_hash, embedded_question.prompt_tokens, 0
         )
 
+        search_started = perf_counter()
         retrieved_chunks = self.repository.retrieve(
             embedded_question.vector,
             self.settings.retrieval_limit,
             self.settings.embedding_model,
         )
+        vector_search_duration_ms = (perf_counter() - search_started) * 1000
+        retrieval_duration_ms = embedding_duration_ms + vector_search_duration_ms
         relevant_chunks = [
             chunk
             for chunk in retrieved_chunks
             if chunk.similarity >= self.settings.min_similarity_score
         ]
         logger.info(
-            "Assistant retrieval completed: retrieved_chunks=%d "
-            "relevant_chunks=%d threshold=%.4f similarity_scores=%s",
+            "Assistant retrieval completed: request_id=%s retrieved_chunks=%d "
+            "relevant_chunks=%d threshold=%.4f similarity_scores=%s "
+            "retrieved_document_ids=%s embedding_duration_ms=%.2f "
+            "vector_search_duration_ms=%.2f retrieval_duration_ms=%.2f "
+            "embedding_prompt_tokens=%d",
+            request_id,
             len(retrieved_chunks),
             len(relevant_chunks),
             self.settings.min_similarity_score,
             [round(chunk.similarity, 4) for chunk in retrieved_chunks],
+            [chunk.id for chunk in retrieved_chunks],
+            embedding_duration_ms,
+            vector_search_duration_ms,
+            retrieval_duration_ms,
+            embedded_question.prompt_tokens,
         )
         if not relevant_chunks:
             reason = (
@@ -198,15 +286,36 @@ class AssistantService:
                 if not retrieved_chunks
                 else "below_similarity_threshold"
             )
-            logger.info("Assistant fallback: reason=%s", reason)
+            logger.info(
+                "Assistant fallback: request_id=%s reason=%s "
+                "retrieval_duration_ms=%.2f total_duration_ms=%.2f "
+                "embedding_prompt_tokens=%d",
+                request_id,
+                reason,
+                retrieval_duration_ms,
+                (perf_counter() - request_started) * 1000,
+                embedded_question.prompt_tokens,
+            )
             return AssistantAnswer(answer=NO_ANSWER, sources=[])
 
-        generated = self.provider.generate(
-            question.question,
-            conversation,
-            relevant_chunks,
-            self.settings.max_output_tokens,
-        )
+        generation_started = perf_counter()
+        try:
+            generated = self.provider.generate(
+                question.question,
+                conversation,
+                relevant_chunks,
+                self.settings.max_output_tokens,
+            )
+        except AssistantProviderUnavailable:
+            logger.warning(
+                "Assistant generation failed: request_id=%s "
+                "duration_ms=%.2f retrieval_duration_ms=%.2f",
+                request_id,
+                (perf_counter() - generation_started) * 1000,
+                retrieval_duration_ms,
+            )
+            raise
+        generation_duration_ms = (perf_counter() - generation_started) * 1000
         self.repository.record_usage(
             usage_date,
             client_hash,
@@ -216,9 +325,11 @@ class AssistantService:
 
         chunks_by_id = {chunk.id: chunk for chunk in relevant_chunks}
         answer_text = generated.answer.strip()
+        validation_started = perf_counter()
         cited_ids = list(dict.fromkeys(generated.source_ids))
         evidence_by_id: dict[str, list[str]] = {}
         invalid_evidence = False
+        invalid_evidence_count = 0
         cited_id_set = set(cited_ids)
         for evidence in generated.evidence:
             chunk = chunks_by_id.get(evidence.source_id)
@@ -229,6 +340,7 @@ class AssistantService:
                 or not self._is_verbatim_evidence(quote, chunk.content)
             ):
                 invalid_evidence = True
+                invalid_evidence_count += 1
                 continue
             evidence_by_id.setdefault(evidence.source_id, []).append(quote)
 
@@ -242,9 +354,8 @@ class AssistantService:
             and len(supporting_chunks) == len(cited_ids)
             and not invalid_evidence
         )
-        if not has_evidence_for_every_citation or not self._is_grounded(
-            answer_text, supporting_chunks, evidence_by_id
-        ):
+        if not has_evidence_for_every_citation:
+            validation_duration_ms = (perf_counter() - validation_started) * 1000
             if not answer_text:
                 reason = "empty_generated_answer"
             elif not generated.source_ids:
@@ -256,14 +367,106 @@ class AssistantService:
             else:
                 reason = "answer_not_supported_by_cited_sources"
             logger.info(
-                "Assistant fallback: reason=%s retrieved_chunks=%d "
-                "relevant_chunks=%d generated_citations=%d",
+                "Assistant fallback: request_id=%s reason=%s "
+                "retrieved_chunks=%d relevant_chunks=%d generated_citations=%d "
+                "citation_evidence_valid=false invalid_evidence_count=%d "
+                "validation_duration_ms=%.2f generation_duration_ms=%.2f "
+                "retrieval_duration_ms=%.2f embedding_prompt_tokens=%d "
+                "generation_prompt_tokens=%d generation_completion_tokens=%d "
+                "total_duration_ms=%.2f",
+                request_id,
                 reason,
                 len(retrieved_chunks),
                 len(relevant_chunks),
                 len(generated.source_ids),
+                invalid_evidence_count,
+                validation_duration_ms,
+                generation_duration_ms,
+                retrieval_duration_ms,
+                embedded_question.prompt_tokens,
+                generated.prompt_tokens,
+                generated.completion_tokens,
+                (perf_counter() - request_started) * 1000,
             )
             return AssistantAnswer(answer=NO_ANSWER, sources=[])
+
+        if not answer_text:
+            validation_duration_ms = (perf_counter() - validation_started) * 1000
+            logger.info(
+                "Assistant fallback: request_id=%s reason=empty_generated_answer "
+                "retrieved_chunks=%d relevant_chunks=%d generated_citations=%d "
+                "citation_evidence_valid=true validation_duration_ms=%.2f "
+                "generation_duration_ms=%.2f retrieval_duration_ms=%.2f "
+                "embedding_prompt_tokens=%d generation_prompt_tokens=%d "
+                "generation_completion_tokens=%d total_duration_ms=%.2f",
+                request_id,
+                len(retrieved_chunks),
+                len(relevant_chunks),
+                len(generated.source_ids),
+                validation_duration_ms,
+                generation_duration_ms,
+                retrieval_duration_ms,
+                embedded_question.prompt_tokens,
+                generated.prompt_tokens,
+                generated.completion_tokens,
+                (perf_counter() - request_started) * 1000,
+            )
+            return AssistantAnswer(answer=NO_ANSWER, sources=[])
+
+        grounding = self._is_grounded(
+            answer_text,
+            supporting_chunks,
+            evidence_by_id,
+            question.question,
+        )
+        validation_duration_ms = (perf_counter() - validation_started) * 1000
+        if not grounding.is_grounded:
+            logger.info(
+                "Assistant fallback: reason=%s term_coverage=%.3f "
+                "unsupported_anchor_count=%d unsupported_stack_item_count=%d "
+                "rejected_anchor_fingerprints=%s retrieved_chunks=%d "
+                "relevant_chunks=%d generated_citations=%d "
+                "citation_evidence_valid=true validation_duration_ms=%.2f "
+                "generation_duration_ms=%.2f retrieval_duration_ms=%.2f "
+                "embedding_prompt_tokens=%d generation_prompt_tokens=%d "
+                "generation_completion_tokens=%d total_duration_ms=%.2f",
+                ",".join(grounding.failed_checks),
+                grounding.term_coverage,
+                grounding.unsupported_anchor_count,
+                grounding.unsupported_stack_item_count,
+                list(grounding.rejected_anchor_fingerprints),
+                len(retrieved_chunks),
+                len(relevant_chunks),
+                len(generated.source_ids),
+                validation_duration_ms,
+                generation_duration_ms,
+                retrieval_duration_ms,
+                embedded_question.prompt_tokens,
+                generated.prompt_tokens,
+                generated.completion_tokens,
+                (perf_counter() - request_started) * 1000,
+            )
+            return AssistantAnswer(answer=NO_ANSWER, sources=[])
+
+        logger.info(
+            "Assistant answer validated: request_id=%s retrieved_chunks=%d "
+            "relevant_chunks=%d generated_citations=%d "
+            "citation_evidence_valid=true validation_duration_ms=%.2f "
+            "generation_duration_ms=%.2f retrieval_duration_ms=%.2f "
+            "embedding_prompt_tokens=%d generation_prompt_tokens=%d "
+            "generation_completion_tokens=%d total_duration_ms=%.2f",
+            request_id,
+            len(retrieved_chunks),
+            len(relevant_chunks),
+            len(generated.source_ids),
+            validation_duration_ms,
+            generation_duration_ms,
+            retrieval_duration_ms,
+            embedded_question.prompt_tokens,
+            generated.prompt_tokens,
+            generated.completion_tokens,
+            (perf_counter() - request_started) * 1000,
+        )
 
         cited_sources: list[SourceReference] = []
         seen_paths: set[str] = set()
@@ -318,27 +521,35 @@ class AssistantService:
             context += f"\nPrior answer: {prior_answer[:300]}"
         return f"{question}\n{context}"
 
-    @staticmethod
     def _is_grounded(
+        self,
         answer: str,
         cited_chunks: list[RetrievedChunk],
         evidence_by_id: dict[str, list[str]],
-    ) -> bool:
+        question: str,
+    ) -> _GroundingResult:
         if not answer:
-            return False
+            return _GroundingResult(
+                failed_checks=("low_term_coverage",),
+                term_coverage=0.0,
+                unsupported_anchor_count=0,
+            )
 
-        source_text = " ".join(chunk.content for chunk in cited_chunks).casefold()
-        evidence_text = " ".join(
+        source_text = " ".join(
+            f"{chunk.title} {chunk.content}" for chunk in cited_chunks
+        ).casefold()
+        evidence_quotes = [
             quote
             for chunk in cited_chunks
             for quote in evidence_by_id.get(chunk.id, [])
-        )
+        ]
+        evidence_text = " ".join(evidence_quotes)
         answer_terms = AssistantService._grounding_terms(answer)
         source_terms = AssistantService._grounding_terms(evidence_text)
         if not answer_terms:
-            return False
-
-        coverage = len(answer_terms & source_terms) / len(answer_terms)
+            coverage = 0.0
+        else:
+            coverage = len(answer_terms & source_terms) / len(answer_terms)
         normalized_evidence = (
             unicodedata.normalize("NFKD", evidence_text.casefold())
             .encode("ascii", "ignore")
@@ -353,10 +564,44 @@ class AssistantService:
             .decode("ascii")
         )
         numeric_anchors.extend(_NUMBER_WORDS.findall(normalized_answer))
-        acronym_anchors = re.findall(r"\b[A-Z][A-Z0-9]{1,}\b", answer)
-        anchors_supported = all(
-            anchor.casefold() in normalized_evidence
-            for anchor in numeric_anchors + acronym_anchors
+        numeric_anchors.extend(_SPANISH_ONCE.findall(normalized_answer))
+        acronym_anchors = AssistantService._acronym_anchors(answer)
+        unsupported_anchors = [
+            ("numeric", anchor)
+            for anchor in numeric_anchors
+            if anchor.casefold() not in normalized_evidence
+        ]
+        unsupported_anchors.extend(
+            ("acronym", anchor)
+            for anchor in acronym_anchors
+            if not AssistantService._acronym_is_supported(
+                anchor, evidence_text, source_text
+            )
+        )
+        unsupported_stack_items = (
+            AssistantService._unsupported_stack_items(
+                answer, evidence_quotes, cited_chunks
+            )
+            if _STACK_QUESTION_PATTERN.search(question)
+            else []
+        )
+        has_unclaimed_employer = (
+            "does not claim" in source_text and "employer" in source_text
+        )
+        unsupported_employment_claim = has_unclaimed_employer and any(
+            not AssistantService._contains_phrase_in_quotes(
+                match.group("employer"), evidence_quotes
+            )
+            for match in _EMPLOYMENT_CLAIM_PATTERN.finditer(answer)
+        )
+        has_unclaimed_credential = (
+            "does not claim" in source_text
+            and "professional certification" in source_text
+        )
+        unsupported_credential_claim = (
+            has_unclaimed_credential
+            and _CREDENTIAL_CLAIM_PATTERN.search(answer)
+            and not _CREDENTIAL_NEGATION_PATTERN.search(answer)
         )
         contradicts_explicitly_missing_experience = (
             re.search(r"\bdoes not claim a specific number of years\b", source_text)
@@ -366,11 +611,40 @@ class AssistantService:
                 answer.casefold(),
             )
         )
-        return (
-            coverage >= MIN_GROUNDING_TERM_COVERAGE
-            and anchors_supported
-            and not contradicts_explicitly_missing_experience
+        failed_checks = []
+        if coverage < MIN_GROUNDING_TERM_COVERAGE:
+            failed_checks.append("low_term_coverage")
+        if unsupported_anchors:
+            failed_checks.append("unsupported_numeric_or_acronym_claim")
+        if unsupported_stack_items:
+            failed_checks.append("unsupported_stack_item")
+        if unsupported_employment_claim:
+            failed_checks.append("unsupported_employment_claim")
+        if unsupported_credential_claim:
+            failed_checks.append("unsupported_credential_claim")
+        if contradicts_explicitly_missing_experience:
+            failed_checks.append("experience_claim_conflict")
+        rejected_anchor_fingerprints = tuple(
+            self._anchor_fingerprint(kind, anchor)
+            for kind, anchor in unsupported_anchors
+        ) + tuple(
+            self._anchor_fingerprint("stack_item", item)
+            for item in unsupported_stack_items
         )
+        return _GroundingResult(
+            failed_checks=tuple(failed_checks),
+            term_coverage=coverage,
+            unsupported_anchor_count=len(unsupported_anchors),
+            unsupported_stack_item_count=len(unsupported_stack_items),
+            rejected_anchor_fingerprints=rejected_anchor_fingerprints,
+        )
+
+    def _anchor_fingerprint(self, kind: str, anchor: str) -> str:
+        secret = self.settings.rate_limit_hash_secret.get_secret_value().encode()
+        fingerprint = hmac.new(secret, anchor.casefold().encode(), sha256).hexdigest()[
+            :12
+        ]
+        return f"{kind}:{fingerprint}"
 
     @staticmethod
     def _is_verbatim_evidence(quote: str, source: str) -> bool:
@@ -385,11 +659,144 @@ class AssistantService:
             .encode("ascii", "ignore")
             .decode("ascii")
         )
-        return {
-            _GROUNDING_TRANSLATIONS.get(term, term)
-            for term in re.findall(r"[a-z0-9]+", normalized)
-            if term not in _GROUNDING_STOP_WORDS
+        for acronym in _ACRONYM_EXPANSIONS:
+            pattern = (
+                r"(?<![a-z0-9])"
+                + r"[\W_]*".join(re.escape(character) for character in acronym)
+                + r"s?(?![a-z0-9])"
+            )
+            normalized = re.sub(pattern, acronym, normalized, flags=re.IGNORECASE)
+        normalized = AssistantService._normalized_match_text(normalized)
+        tokens = re.findall(r"[a-z0-9]+", normalized)
+        terms: set[str] = set()
+        index = 0
+        expansions = {
+            acronym: [re.findall(r"[a-z0-9]+", expansion) for expansion in phrases]
+            for acronym, phrases in _ACRONYM_EXPANSIONS.items()
         }
+        while index < len(tokens):
+            token = tokens[index]
+            canonical_acronym = next(
+                (
+                    acronym
+                    for acronym in _ACRONYM_EXPANSIONS
+                    if token in {acronym, _ACRONYM_PLURALS.get(acronym, acronym)}
+                ),
+                None,
+            )
+            if canonical_acronym:
+                terms.add(f"acronym_{canonical_acronym}")
+                index += 1
+                continue
+
+            matched_expansion = False
+            for acronym, phrases in expansions.items():
+                for phrase_tokens in phrases:
+                    if tokens[index : index + len(phrase_tokens)] == phrase_tokens:
+                        terms.add(f"acronym_{acronym}")
+                        index += len(phrase_tokens)
+                        matched_expansion = True
+                        break
+                if matched_expansion:
+                    break
+            if matched_expansion:
+                continue
+
+            if token not in _GROUNDING_STOP_WORDS:
+                terms.add(_GROUNDING_TRANSLATIONS.get(token, token))
+            index += 1
+        return terms
+
+    @staticmethod
+    def _normalized_match_text(text: str) -> str:
+        normalized = (
+            unicodedata.normalize("NFKD", text.casefold())
+            .encode("ascii", "ignore")
+            .decode("ascii")
+        )
+        return " ".join(re.findall(r"[a-z0-9]+", normalized))
+
+    @staticmethod
+    def _acronym_anchors(text: str) -> set[str]:
+        anchors: set[str] = set()
+        for acronym in _ACRONYM_EXPANSIONS:
+            pattern = (
+                r"(?<![a-z0-9])"
+                + r"[\W_]*".join(re.escape(character) for character in acronym)
+                + r"s?(?![a-z0-9])"
+            )
+            if re.search(pattern, text, re.IGNORECASE):
+                anchors.add(acronym)
+        for match in re.findall(r"\b[A-Z][A-Z0-9]{1,}\b", text):
+            anchor = match.casefold()
+            if anchor.endswith("s") and anchor[:-1] in _ACRONYM_EXPANSIONS:
+                anchor = anchor[:-1]
+            anchors.add(anchor)
+        return anchors
+
+    @staticmethod
+    def _acronym_is_supported(anchor: str, evidence: str, source: str) -> bool:
+        pattern = (
+            r"(?<![a-z0-9])"
+            + r"[\W_]*".join(re.escape(character) for character in anchor)
+            + r"s?(?![a-z0-9])"
+        )
+        if re.search(pattern, evidence + " " + source, re.IGNORECASE):
+            return True
+
+        expansion_phrases = _ACRONYM_EXPANSIONS.get(anchor, ())
+        evidence_terms = AssistantService._normalized_match_text(
+            evidence + " " + source
+        )
+        return any(
+            f" {AssistantService._normalized_match_text(expansion)} "
+            in (f" {evidence_terms} ")
+            for expansion in expansion_phrases
+        )
+
+    @staticmethod
+    def _unsupported_stack_items(
+        answer: str,
+        evidence_quotes: list[str],
+        cited_chunks: list[RetrievedChunk],
+    ) -> list[str]:
+        list_text = answer.strip()
+        heading, separator, remainder = list_text.partition(":")
+        if separator and AssistantService._normalized_match_text(heading) in {
+            AssistantService._normalized_match_text(chunk.title)
+            for chunk in cited_chunks
+        }:
+            list_text = remainder
+
+        items = re.split(r"\s*(?:[,;]|\band\b)\s*", list_text, flags=re.IGNORECASE)
+        normalized_quotes = [
+            AssistantService._normalized_match_text(quote) for quote in evidence_quotes
+        ]
+        unsupported: list[str] = []
+        found_item = False
+        for item in items:
+            normalized_item = AssistantService._normalized_match_text(
+                item.strip(" \t\r\n-*•`\"'.,:;")
+            )
+            if not normalized_item:
+                continue
+            found_item = True
+            if not any(
+                f" {normalized_item} " in f" {quote} " for quote in normalized_quotes
+            ):
+                unsupported.append(item.strip())
+        if not found_item:
+            return [answer.strip()]
+        return unsupported
+
+    @staticmethod
+    def _contains_phrase_in_quotes(phrase: str, quotes: list[str]) -> bool:
+        normalized_phrase = AssistantService._normalized_match_text(phrase)
+        return any(
+            f" {normalized_phrase} "
+            in f" {AssistantService._normalized_match_text(quote)} "
+            for quote in quotes
+        )
 
     @staticmethod
     def _greeting_response(question: str) -> str | None:

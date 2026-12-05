@@ -84,17 +84,18 @@ answer.
 
 Simple English and Spanish greetings receive a fixed response without an
 embedding or generation request. Production logs report retrieval counts,
-similarity scores, thresholds, and fixed fallback reasons, but do not log
-question text, conversation history, source contents, or client addresses.
+similarity scores, thresholds, and grounding failure checks with coverage and
+unsupported-anchor counts, but do not log question text, conversation history,
+answers, source contents, or client addresses.
 
 ## Evaluation dataset
 
-`backend/evaluations/portfolio_assistant_questions.json` contains 55 English
+`backend/evaluations/portfolio_assistant_questions.json` contains 59 English
 and Spanish questions covering factual retrieval, architecture, contextual
-follow-ups, unsupported requests, and prompt injection. Each case records an
-expected source and evidence anchor or a not-verified outcome. It is an offline
-review dataset, not an automated live runner; using it against OpenAI requires
-prior approval of the provider cost.
+follow-ups, recruiter and hiring-manager topics, unsupported requests, and
+prompt injection. Each case records an expected source and evidence anchor or a
+not-verified outcome. It is an offline review dataset, not an automated live
+runner; using it against OpenAI requires prior approval of the provider cost.
 
 ## Local setup
 

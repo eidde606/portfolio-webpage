@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from openai import OpenAIError
 from pydantic import SecretStr
 
 from app.core.config import Settings
@@ -133,6 +134,9 @@ def test_generation_keeps_untrusted_text_in_one_user_data_payload() -> None:
         "You may combine supported facts from multiple sources" in SYSTEM_INSTRUCTIONS
     )
     assert "verbatim" in SYSTEM_INSTRUCTIONS
+    assert "only with a concise comma-separated list" in SYSTEM_INSTRUCTIONS
+    assert "quotes must collectively contain every technology" in SYSTEM_INSTRUCTIONS
+    assert "Omit provider names, versions, or acronyms" in SYSTEM_INSTRUCTIONS
     assert len(messages) == 2
     assert question_payload["question"] == injected_question
     assert question_payload["sources"] == [
@@ -176,3 +180,34 @@ def test_invalid_structured_output_logs_only_a_fixed_reason(
 
     assert "reason=invalid_structured_output" in caplog.text
     assert private_response_text not in caplog.text
+
+
+@pytest.mark.parametrize("stage", ["embedding", "generation"])
+def test_openai_api_failures_are_translated_without_logging_error_detail(
+    stage: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    private_error_detail = "PRIVATE_PROVIDER_DETAIL"
+    failing_call = Mock(side_effect=OpenAIError(private_error_detail))
+    if stage == "embedding":
+        client = SimpleNamespace(embeddings=SimpleNamespace(create=failing_call))
+    else:
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=failing_call))
+        )
+    provider = make_provider(client)
+
+    with pytest.raises(AssistantProviderUnavailable):
+        with caplog.at_level("WARNING"):
+            if stage == "embedding":
+                provider.embed("What is AI Marketing Studio?")
+            else:
+                provider.generate(
+                    question="What is AI Marketing Studio?",
+                    conversation=[],
+                    context=[],
+                    max_output_tokens=350,
+                )
+
+    assert "request failed" in caplog.text
+    assert private_error_detail not in caplog.text

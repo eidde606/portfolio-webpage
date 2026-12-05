@@ -32,6 +32,12 @@ SYSTEM_INSTRUCTIONS = "\n".join(
         "metrics, or implementation details. Faithfully paraphrase or synthesize "
         "only claims supported by the supplied sources. If the sources do not "
         "support the answer, return an empty answer.",
+        "For questions about a project's technology stack, answer only with a "
+        "concise comma-separated list of technology names exactly as written in "
+        "the supplied source. Do not add a lead-in or trailing claim. The verbatim "
+        "evidence quotes must collectively contain every technology in the list. "
+        "Omit provider names, versions, or acronyms unless the quoted source text "
+        "explicitly supports them.",
         'Return a JSON object with exactly three fields: "answer" (a concise, '
         "faithful answer in your own words), "
         '"source_ids" (an array containing only IDs of sources that support '
