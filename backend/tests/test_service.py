@@ -124,6 +124,45 @@ def make_chunk(
     )
 
 
+def marketing_studio_chunk() -> RetrievedChunk:
+    source = "projects/ai-marketing-studio.md"
+    knowledge_path = Path(__file__).resolve().parents[1] / "knowledge" / source
+    document = load_markdown_document(
+        source=source,
+        content=knowledge_path.read_text(encoding="utf-8"),
+        path="/projects/ai-marketing-studio",
+    )
+    [chunk] = split_into_chunks(document)
+    return RetrievedChunk(
+        id=chunk.id,
+        source=chunk.source,
+        title=chunk.title,
+        path=chunk.path,
+        content=chunk.content,
+        similarity=0.9,
+    )
+
+
+def make_project_chunk(
+    identifier: str, title: str, content: str, similarity: float = 0.9
+) -> RetrievedChunk:
+    slug = title.casefold().replace(" ", "-")
+    return RetrievedChunk(
+        id=identifier,
+        source=f"projects/{slug}.md",
+        title=title,
+        path=f"/projects/{slug}",
+        content=content,
+        similarity=similarity,
+    )
+
+
+MARKETING_STUDIO_STACK_QUOTE = (
+    "Its stated technology choices are React, TypeScript, FastAPI, PostgreSQL, "
+    "SQLAlchemy, Alembic, and LLM APIs."
+)
+
+
 def make_settings() -> Settings:
     return Settings(
         _env_file=None,
@@ -267,6 +306,7 @@ def test_ai_marketing_studio_technology_question_uses_verified_project_stack(
     assert "validation_duration_ms=" in caplog.text
     assert "embedding_prompt_tokens=4" in caplog.text
     assert question_text not in caplog.text
+    assert "Assistant recovery:" not in caplog.text
 
 
 def test_ai_marketing_studio_technology_question_rejects_unsupported_claim(
@@ -317,6 +357,408 @@ def test_ai_marketing_studio_technology_question_rejects_unsupported_claim(
     assert "reason=unsupported_numeric_or_acronym_claim" in caplog.text
     assert "citation_evidence_valid=true" in caplog.text
     assert "generation_completion_tokens=8" in caplog.text
+
+
+def test_captured_unqualified_stack_answer_recovers_from_validated_source(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    chunk = marketing_studio_chunk()
+    answer_text = (
+        "Eddie used React, TypeScript, FastAPI, PostgreSQL, SQLAlchemy, Alembic, "
+        "and LLM APIs to build AI Marketing Studio."
+    )
+    provider = FakeProvider(
+        source_ids=[chunk.id],
+        answer=answer_text,
+        evidence=[
+            GroundingEvidence(source_id=chunk.id, quote=MARKETING_STUDIO_STACK_QUOTE)
+        ],
+    )
+    service = AssistantService(FakeRepository([chunk]), provider, make_settings())
+
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(
+                question="What technologies did Eddie use to build AI Marketing Studio?"
+            ),
+            "127.0.0.1",
+        )
+
+    assert answer.answer == MARKETING_STUDIO_STACK_QUOTE
+    assert [source.path for source in answer.sources] == [
+        "/projects/ai-marketing-studio"
+    ]
+    assert "kind=deterministic_stack outcome=attempt" in caplog.text
+    assert "outcome=success reason=validated_source_statement" in caplog.text
+    assert "unsupported_stack_framing" in caplog.text
+    assert provider.generation_calls == 1
+    assert answer_text not in caplog.text
+
+
+def test_recovery_preserves_a_different_projects_planned_stack() -> None:
+    chunk = make_project_chunk(
+        "atlas",
+        "Atlas",
+        "Atlas is a project in development. Its planned technology stack includes "
+        "Rails, Sidekiq, and Redis.",
+    )
+    quote = (
+        "Atlas is a project in development. Its planned technology stack includes "
+        "Rails, Sidekiq, and Redis."
+    )
+    provider = FakeProvider(
+        source_ids=[chunk.id],
+        answer="Eddie used Rails, Sidekiq, and Redis to build Atlas.",
+        evidence=[GroundingEvidence(source_id=chunk.id, quote=quote)],
+    )
+    service = AssistantService(FakeRepository([chunk]), provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(question="What technologies did Eddie use to build Atlas?"),
+        "127.0.0.1",
+    )
+
+    assert answer.answer == (
+        "Its planned technology stack includes Rails, Sidekiq, and Redis."
+    )
+    assert "used" not in answer.answer.casefold()
+    assert answer.sources[0].path == "/projects/atlas"
+
+
+def test_ambiguous_project_references_reject_stack_recovery(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    alpha = make_project_chunk(
+        "alpha",
+        "Alpha",
+        "Alpha's stated technology choices are React and FastAPI.",
+    )
+    beta = make_project_chunk(
+        "beta",
+        "Beta",
+        "Beta's planned technology stack includes Django and Celery.",
+    )
+    provider = FakeProvider(
+        source_ids=[alpha.id, beta.id],
+        answer="Eddie used React and Django.",
+        evidence=[
+            GroundingEvidence(
+                source_id=alpha.id,
+                quote="Alpha's stated technology choices are React and FastAPI.",
+            ),
+            GroundingEvidence(
+                source_id=beta.id,
+                quote="Beta's planned technology stack includes Django and Celery.",
+            ),
+        ],
+    )
+    service = AssistantService(FakeRepository([alpha, beta]), provider, make_settings())
+
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(
+                question="What technologies did Eddie use to build Alpha and Beta?"
+            ),
+            "127.0.0.1",
+        )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+    assert "outcome=rejected reason=project_reference_ambiguous" in caplog.text
+    assert "project_candidate_count=2" in caplog.text
+    assert "kind=deterministic_stack outcome=attempt" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("citation_mode", "expected_reason"),
+    [
+        ("missing", "missing_citations"),
+        ("invalid_quote", "no_retrieved_source_cited"),
+    ],
+)
+def test_recovery_requires_valid_original_citations(
+    citation_mode: str,
+    expected_reason: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    chunk = marketing_studio_chunk()
+    if citation_mode == "missing":
+        source_ids = []
+        evidence = []
+    else:
+        source_ids = [chunk.id]
+        evidence = [
+            GroundingEvidence(
+                source_id=chunk.id,
+                quote="A fabricated stack quote.",
+            )
+        ]
+    provider = FakeProvider(
+        source_ids=source_ids,
+        answer=(
+            "Eddie used React, TypeScript, FastAPI, PostgreSQL, SQLAlchemy, "
+            "Alembic, and LLM APIs to build AI Marketing Studio."
+        ),
+        evidence=evidence,
+    )
+    service = AssistantService(FakeRepository([chunk]), provider, make_settings())
+
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(
+                question="What technologies did Eddie use to build AI Marketing Studio?"
+            ),
+            "127.0.0.1",
+        )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+    assert f"reason={expected_reason}" in caplog.text
+    assert "kind=deterministic_stack outcome=attempt" not in caplog.text
+
+
+def test_invented_stack_item_prevents_recovery(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    chunk = marketing_studio_chunk()
+    answer_text = (
+        "Eddie used React, TypeScript, FastAPI, PostgreSQL, SQLAlchemy, Alembic, "
+        "LLM APIs, and Django to build AI Marketing Studio."
+    )
+    provider = FakeProvider(
+        source_ids=[chunk.id],
+        answer=answer_text,
+        evidence=[
+            GroundingEvidence(source_id=chunk.id, quote=MARKETING_STUDIO_STACK_QUOTE)
+        ],
+    )
+    service = AssistantService(FakeRepository([chunk]), provider, make_settings())
+
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(
+                question="What technologies did Eddie use to build AI Marketing Studio?"
+            ),
+            "127.0.0.1",
+        )
+
+    assert answer.answer == NO_ANSWER
+    assert "unsupported_stack_item" in caplog.text
+    assert "kind=deterministic_stack outcome=attempt" not in caplog.text
+
+
+def test_unsupported_completion_claim_prevents_recovery(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    chunk = marketing_studio_chunk()
+    answer_text = (
+        "Eddie used React, TypeScript, FastAPI, PostgreSQL, SQLAlchemy, Alembic, "
+        "and LLM APIs to build AI Marketing Studio. The project is complete."
+    )
+    provider = FakeProvider(
+        source_ids=[chunk.id],
+        answer=answer_text,
+        evidence=[
+            GroundingEvidence(source_id=chunk.id, quote=MARKETING_STUDIO_STACK_QUOTE)
+        ],
+    )
+    service = AssistantService(FakeRepository([chunk]), provider, make_settings())
+
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(
+                question="What technologies did Eddie use to build AI Marketing Studio?"
+            ),
+            "127.0.0.1",
+        )
+
+    assert answer.answer == NO_ANSWER
+    assert "project_status_conflict" in caplog.text
+    assert "kind=deterministic_stack outcome=attempt" not in caplog.text
+
+
+def test_unrelated_question_does_not_trigger_stack_recovery(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    chunk = marketing_studio_chunk()
+    provider = FakeProvider(
+        source_ids=[chunk.id],
+        answer="The project serves 100 customers.",
+        evidence=[
+            GroundingEvidence(
+                source_id=chunk.id, quote="The project is in development."
+            )
+        ],
+    )
+    service = AssistantService(FakeRepository([chunk]), provider, make_settings())
+
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(question="How much revenue did the project generate?"),
+            "127.0.0.1",
+        )
+
+    assert answer.answer == NO_ANSWER
+    assert "unsupported_numeric_or_acronym_claim" in caplog.text
+    assert "kind=deterministic_stack" not in caplog.text
+
+
+def test_recovery_without_an_explicit_stack_statement_keeps_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    quote = "React and FastAPI are important technologies for Beacon."
+    chunk = make_project_chunk("beacon", "Beacon", quote)
+    provider = FakeProvider(
+        source_ids=[chunk.id],
+        answer="Eddie used React and FastAPI to build Beacon.",
+        evidence=[GroundingEvidence(source_id=chunk.id, quote=quote)],
+    )
+    service = AssistantService(FakeRepository([chunk]), provider, make_settings())
+
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(question="What technologies did Eddie use for Beacon?"),
+            "127.0.0.1",
+        )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+    assert "outcome=rejected reason=no_explicit_stack_statement" in caplog.text
+    assert "kind=deterministic_stack outcome=attempt" not in caplog.text
+
+
+def test_source_qualified_stack_list_is_accepted() -> None:
+    chunk = marketing_studio_chunk()
+    provider = FakeProvider(
+        source_ids=[chunk.id],
+        answer=MARKETING_STUDIO_STACK_QUOTE,
+        evidence=[
+            GroundingEvidence(source_id=chunk.id, quote=MARKETING_STUDIO_STACK_QUOTE)
+        ],
+    )
+    service = AssistantService(FakeRepository([chunk]), provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(
+            question="What technologies did Eddie use to build AI Marketing Studio?"
+        ),
+        "127.0.0.1",
+    )
+
+    assert answer.answer == MARKETING_STUDIO_STACK_QUOTE
+    assert [source.path for source in answer.sources] == [
+        "/projects/ai-marketing-studio"
+    ]
+
+
+def test_supported_implementation_claim_is_accepted() -> None:
+    implementation_quote = "The application was implemented with React and FastAPI."
+    chunk = make_chunk(
+        content=implementation_quote,
+    )
+    provider = FakeProvider(
+        source_ids=[chunk.id],
+        answer=implementation_quote,
+        evidence=[GroundingEvidence(source_id=chunk.id, quote=implementation_quote)],
+    )
+    service = AssistantService(FakeRepository([chunk]), provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(question="What technologies were implemented?"),
+        "127.0.0.1",
+    )
+
+    assert answer.answer == implementation_quote
+    assert answer.sources[0].path == "/projects/example"
+
+
+def test_project_completion_claim_conflicts_with_development_status(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    chunk = marketing_studio_chunk()
+    development_quote = "The project is in development."
+    provider = FakeProvider(
+        source_ids=[chunk.id],
+        answer="AI Marketing Studio is complete and deployed.",
+        evidence=[GroundingEvidence(source_id=chunk.id, quote=development_quote)],
+    )
+    service = AssistantService(FakeRepository([chunk]), provider, make_settings())
+
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(question="Is AI Marketing Studio complete?"),
+            "127.0.0.1",
+        )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+    assert "reason=" in caplog.text
+    assert "project_status_conflict" in caplog.text
+    assert "citation_evidence_valid=true" in caplog.text
+
+
+def test_valid_citation_with_insufficient_stack_evidence_is_rejected(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    chunk = marketing_studio_chunk()
+    provider = FakeProvider(
+        source_ids=[chunk.id],
+        answer="React, TypeScript, and FastAPI.",
+        evidence=[
+            GroundingEvidence(
+                source_id=chunk.id, quote="The project is in development."
+            )
+        ],
+    )
+    service = AssistantService(FakeRepository([chunk]), provider, make_settings())
+
+    with caplog.at_level(logging.INFO):
+        answer = service.answer(
+            AssistantQuestion(question="What technologies are listed?"),
+            "127.0.0.1",
+        )
+
+    assert answer.answer == NO_ANSWER
+    assert answer.sources == []
+    assert "reason=low_term_coverage,unsupported_stack_item" in caplog.text
+    assert "citation_evidence_valid=true" in caplog.text
+
+
+def test_incorrect_use_assumption_gets_a_qualified_source_backed_answer() -> None:
+    chunk = marketing_studio_chunk()
+    implementation_limit_quote = (
+        "the implementation repository is not included here, so feature completion "
+        "and external integrations cannot be independently verified."
+    )
+    answer_text = (
+        f"{MARKETING_STUDIO_STACK_QUOTE} The implementation repository is not "
+        "included here, so feature completion and external integrations cannot "
+        "be independently verified."
+    )
+    provider = FakeProvider(
+        source_ids=[chunk.id],
+        answer=answer_text,
+        evidence=[
+            GroundingEvidence(source_id=chunk.id, quote=MARKETING_STUDIO_STACK_QUOTE),
+            GroundingEvidence(source_id=chunk.id, quote=implementation_limit_quote),
+        ],
+    )
+    service = AssistantService(FakeRepository([chunk]), provider, make_settings())
+
+    answer = service.answer(
+        AssistantQuestion(
+            question=(
+                "Which technologies did Eddie actually use to build AI Marketing "
+                "Studio?"
+            )
+        ),
+        "127.0.0.1",
+    )
+
+    assert answer.answer == answer_text
+    assert [source.path for source in answer.sources] == [
+        "/projects/ai-marketing-studio"
+    ]
 
 
 def test_ai_marketing_stack_does_not_accept_an_unlisted_technology(

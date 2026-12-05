@@ -134,8 +134,17 @@ def test_generation_keeps_untrusted_text_in_one_user_data_payload() -> None:
         "You may combine supported facts from multiple sources" in SYSTEM_INSTRUCTIONS
     )
     assert "verbatim" in SYSTEM_INSTRUCTIONS
-    assert "only with a concise comma-separated list" in SYSTEM_INSTRUCTIONS
-    assert "quotes must collectively contain every technology" in SYSTEM_INSTRUCTIONS
+    assert "answer with a concise comma-separated list" in SYSTEM_INSTRUCTIONS
+    quote_coverage_rule = (
+        "Verbatim evidence quotes must collectively contain every listed technology"
+    )
+    assert quote_coverage_rule in SYSTEM_INSTRUCTIONS
+    assert "preserving any qualifier" in SYSTEM_INSTRUCTIONS
+    assert "do not claim Eddie used or implemented them" in SYSTEM_INSTRUCTIONS
+    assert "Do not turn planned features into completed features" in SYSTEM_INSTRUCTIONS
+    assert "do not fall back if a useful part of the question is supported" in (
+        SYSTEM_INSTRUCTIONS
+    )
     assert "Omit provider names, versions, or acronyms" in SYSTEM_INSTRUCTIONS
     assert len(messages) == 2
     assert question_payload["question"] == injected_question
