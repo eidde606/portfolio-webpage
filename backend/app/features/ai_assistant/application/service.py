@@ -143,6 +143,23 @@ _STACK_QUESTION_PATTERN = re.compile(
     r"programming languages|languages|tools)\b",
     re.IGNORECASE,
 )
+_EXPLICIT_STACK_QUESTION_PATTERN = re.compile(
+    r"\b(?:what|which|list|name|identify|tell me|que|cuales|enumera)\b"
+    r".{0,120}\b(?:technolog(?:y|ies)|tech stack|stack|frameworks?|"
+    r"libraries|programming languages|tools)\b",
+    re.IGNORECASE,
+)
+_TECH_STACK_STATEMENT_PATTERN = re.compile(
+    r"\b(?:(?:(?:stated|planned|proposed|selected|intended)\s+)?"
+    r"(?:technology|tech)\s+(?:choices?|stack|selection)|stack)\s*"
+    r"(?:are|is|include|includes|:)\s*(?P<stack_items>[^.!?]+)"
+    r"|\b(?:technologies|frameworks?|libraries|programming languages|tools)\s+"
+    r"(?:are|include|includes|:)\s*(?P<category_items>[^.!?]+)"
+    r"|\b(?:built|implemented|developed|created)\s+(?:with|using)\s*"
+    r"(?P<built_items>[^.!?]+)"
+    r"|\b(?:uses?|used)\s+(?P<uses_items>[^.!?]+)",
+    re.IGNORECASE,
+)
 _EMPLOYMENT_CLAIM_PATTERN = re.compile(
     r"\b(?:worked|employed|interned|joined)\s+(?:at|for|by)\s+"
     r"(?P<employer>[A-Z][A-Za-z0-9&.-]*(?:\s+[A-Z][A-Za-z0-9&.-]*){0,3})"
@@ -157,6 +174,18 @@ _CREDENTIAL_NEGATION_PATTERN = re.compile(
     r"\b(?:certified|certification|credential|license|licensure)\b",
     re.IGNORECASE,
 )
+_PROJECT_COMPLETION_CLAIM_PATTERN = re.compile(
+    r"\b(?:project|platform|application|ai marketing studio)\s+"
+    r"(?:(?:is|was|has been|has)\s+(?:already\s+|fully\s+|successfully\s+)?"
+    r"(?:complete(?:d)?|finished|implemented|launched|deployed|released|live|"
+    r"production[- ]ready)|(?:has|was)\s+(?:already\s+|fully\s+)?"
+    r"(?:completed|finished|implemented|launched|deployed|released))\b"
+    r"|\b(?:all|planned|project)\s+features?\s+"
+    r"(?:are|were|have been)\s+(?:complete(?:d)?|implemented|launched|deployed)\b"
+    r"|\b(?:completed|finished|implemented|launched|deployed|released)\s+"
+    r"(?:the\s+)?(?:project|platform|application)\b",
+    re.IGNORECASE,
+)
 MAX_CONVERSATION_MESSAGES = 6
 MAX_CONVERSATION_CHARACTERS = 2400
 MIN_GROUNDING_TERM_COVERAGE = 0.45
@@ -168,11 +197,31 @@ class _GroundingResult:
     term_coverage: float
     unsupported_anchor_count: int
     unsupported_stack_item_count: int = 0
+    unsupported_stack_framing_count: int = 0
     rejected_anchor_fingerprints: tuple[str, ...] = ()
 
     @property
     def is_grounded(self) -> bool:
         return not self.failed_checks
+
+
+@dataclass(frozen=True)
+class _StackAnswerRecovery:
+    answer: str | None
+    chunk: RetrievedChunk | None
+    evidence_quote: str | None
+    rejection_reason: str | None
+    project_candidate_count: int = 0
+    stack_statement_count: int = 0
+
+    @property
+    def is_candidate(self) -> bool:
+        return (
+            self.answer is not None
+            and self.chunk is not None
+            and self.evidence_quote is not None
+            and self.rejection_reason is None
+        )
 
 
 class AssistantService:
@@ -420,10 +469,96 @@ class AssistantService:
             question.question,
         )
         validation_duration_ms = (perf_counter() - validation_started) * 1000
+        if (
+            not grounding.is_grounded
+            and grounding.failed_checks == ("unsupported_stack_framing",)
+            and self._is_explicit_stack_question(question.question)
+        ):
+            logger.info(
+                "Assistant recovery: request_id=%s kind=deterministic_stack "
+                "outcome=eligibility_check reason=unsupported_stack_framing",
+                request_id,
+            )
+            recovery = self._recover_stack_answer(
+                question.question,
+                relevant_chunks,
+                supporting_chunks,
+                evidence_by_id,
+            )
+            recovery_rejection_reason = recovery.rejection_reason
+            recovery_validation_checks: tuple[str, ...] = ()
+            if recovery.is_candidate:
+                logger.info(
+                    "Assistant recovery: request_id=%s "
+                    "kind=deterministic_stack outcome=attempt "
+                    "reason=validated_source_stack_statement "
+                    "project_candidate_count=%d stack_statement_count=%d",
+                    request_id,
+                    recovery.project_candidate_count,
+                    recovery.stack_statement_count,
+                )
+                recovery_chunk = recovery.chunk
+                recovery_quote = recovery.evidence_quote
+                recovery_answer = recovery.answer
+                if (
+                    recovery_chunk is None
+                    or recovery_quote is None
+                    or recovery_answer is None
+                ):
+                    recovery_rejection_reason = "incomplete_recovery_candidate"
+                elif not (
+                    recovery_quote in evidence_by_id.get(recovery_chunk.id, [])
+                    and self._is_verbatim_evidence(
+                        recovery_quote, recovery_chunk.content
+                    )
+                    and self._is_verbatim_evidence(recovery_answer, recovery_quote)
+                ):
+                    recovery_rejection_reason = "recovered_citation_invalid"
+                else:
+                    recovered_evidence_by_id = {recovery_chunk.id: [recovery_quote]}
+                    recovered_grounding = self._is_grounded(
+                        recovery_answer,
+                        [recovery_chunk],
+                        recovered_evidence_by_id,
+                        question.question,
+                    )
+                    if recovered_grounding.is_grounded:
+                        answer_text = recovery_answer
+                        supporting_chunks = [recovery_chunk]
+                        evidence_by_id = recovered_evidence_by_id
+                        grounding = recovered_grounding
+                        logger.info(
+                            "Assistant recovery: request_id=%s "
+                            "kind=deterministic_stack outcome=success "
+                            "reason=validated_source_statement "
+                            "recovered_sources=1 term_coverage=%.3f",
+                            request_id,
+                            grounding.term_coverage,
+                        )
+                    else:
+                        recovery_rejection_reason = "recovered_answer_failed_grounding"
+                        recovery_validation_checks = recovered_grounding.failed_checks
+            elif recovery_rejection_reason is None:
+                recovery_rejection_reason = "incomplete_recovery_candidate"
+            if recovery_rejection_reason is not None:
+                logger.info(
+                    "Assistant recovery: request_id=%s "
+                    "kind=deterministic_stack outcome=rejected reason=%s "
+                    "project_candidate_count=%d stack_statement_count=%d "
+                    "validation_checks=%s",
+                    request_id,
+                    recovery_rejection_reason,
+                    recovery.project_candidate_count,
+                    recovery.stack_statement_count,
+                    ",".join(recovery_validation_checks),
+                )
+            validation_duration_ms = (perf_counter() - validation_started) * 1000
+
         if not grounding.is_grounded:
             logger.info(
                 "Assistant fallback: reason=%s term_coverage=%.3f "
                 "unsupported_anchor_count=%d unsupported_stack_item_count=%d "
+                "unsupported_stack_framing_count=%d "
                 "rejected_anchor_fingerprints=%s retrieved_chunks=%d "
                 "relevant_chunks=%d generated_citations=%d "
                 "citation_evidence_valid=true validation_duration_ms=%.2f "
@@ -434,6 +569,7 @@ class AssistantService:
                 grounding.term_coverage,
                 grounding.unsupported_anchor_count,
                 grounding.unsupported_stack_item_count,
+                grounding.unsupported_stack_framing_count,
                 list(grounding.rejected_anchor_fingerprints),
                 len(retrieved_chunks),
                 len(relevant_chunks),
@@ -585,6 +721,11 @@ class AssistantService:
             if _STACK_QUESTION_PATTERN.search(question)
             else []
         )
+        unsupported_stack_names, unsupported_stack_framing = (
+            AssistantService._classify_unsupported_stack_items(
+                unsupported_stack_items, evidence_quotes
+            )
+        )
         has_unclaimed_employer = (
             "does not claim" in source_text and "employer" in source_text
         )
@@ -611,33 +752,194 @@ class AssistantService:
                 answer.casefold(),
             )
         )
+        source_marks_project_incomplete = (
+            "project is in development" in source_text
+            or "not presented as completed features" in source_text
+        )
+        unsupported_project_completion_claim = (
+            source_marks_project_incomplete
+            and bool(_PROJECT_COMPLETION_CLAIM_PATTERN.search(answer))
+            and not bool(_PROJECT_COMPLETION_CLAIM_PATTERN.search(evidence_text))
+        )
         failed_checks = []
         if coverage < MIN_GROUNDING_TERM_COVERAGE:
             failed_checks.append("low_term_coverage")
         if unsupported_anchors:
             failed_checks.append("unsupported_numeric_or_acronym_claim")
-        if unsupported_stack_items:
+        if unsupported_stack_names:
             failed_checks.append("unsupported_stack_item")
+        if unsupported_stack_framing:
+            failed_checks.append("unsupported_stack_framing")
         if unsupported_employment_claim:
             failed_checks.append("unsupported_employment_claim")
         if unsupported_credential_claim:
             failed_checks.append("unsupported_credential_claim")
         if contradicts_explicitly_missing_experience:
             failed_checks.append("experience_claim_conflict")
-        rejected_anchor_fingerprints = tuple(
-            self._anchor_fingerprint(kind, anchor)
-            for kind, anchor in unsupported_anchors
-        ) + tuple(
-            self._anchor_fingerprint("stack_item", item)
-            for item in unsupported_stack_items
+        if unsupported_project_completion_claim:
+            failed_checks.append("project_status_conflict")
+        rejected_anchor_fingerprints = (
+            tuple(
+                self._anchor_fingerprint(kind, anchor)
+                for kind, anchor in unsupported_anchors
+            )
+            + tuple(
+                self._anchor_fingerprint("stack_item", item)
+                for item in unsupported_stack_names
+            )
+            + tuple(
+                self._anchor_fingerprint("stack_framing", item)
+                for item in unsupported_stack_framing
+            )
         )
         return _GroundingResult(
             failed_checks=tuple(failed_checks),
             term_coverage=coverage,
             unsupported_anchor_count=len(unsupported_anchors),
             unsupported_stack_item_count=len(unsupported_stack_items),
+            unsupported_stack_framing_count=len(unsupported_stack_framing),
             rejected_anchor_fingerprints=rejected_anchor_fingerprints,
         )
+
+    def _recover_stack_answer(
+        self,
+        question: str,
+        relevant_chunks: list[RetrievedChunk],
+        cited_chunks: list[RetrievedChunk],
+        evidence_by_id: dict[str, list[str]],
+    ) -> _StackAnswerRecovery:
+        if not self._is_explicit_stack_question(question):
+            return _StackAnswerRecovery(
+                answer=None,
+                chunk=None,
+                evidence_quote=None,
+                rejection_reason="question_not_explicit_stack_request",
+            )
+
+        normalized_question = self._normalized_match_text(question)
+        project_sources: set[str] = set()
+        for chunk in relevant_chunks:
+            if not chunk.source.startswith("projects/"):
+                continue
+            project_slug = (
+                chunk.source.removeprefix("projects/")
+                .removesuffix(".md")
+                .replace("-", " ")
+            )
+            project_names = {
+                self._normalized_match_text(chunk.title),
+                self._normalized_match_text(project_slug),
+            }
+            if any(
+                name and f" {name} " in f" {normalized_question} "
+                for name in project_names
+            ):
+                project_sources.add(chunk.source)
+
+        project_candidate_count = len(project_sources)
+        if project_candidate_count == 0:
+            return _StackAnswerRecovery(
+                answer=None,
+                chunk=None,
+                evidence_quote=None,
+                rejection_reason="project_reference_not_explicit",
+            )
+        if project_candidate_count > 1:
+            return _StackAnswerRecovery(
+                answer=None,
+                chunk=None,
+                evidence_quote=None,
+                rejection_reason="project_reference_ambiguous",
+                project_candidate_count=project_candidate_count,
+            )
+
+        cited_project_chunks = [
+            chunk for chunk in cited_chunks if chunk.source in project_sources
+        ]
+        if not cited_project_chunks:
+            return _StackAnswerRecovery(
+                answer=None,
+                chunk=None,
+                evidence_quote=None,
+                rejection_reason="project_source_not_cited",
+                project_candidate_count=project_candidate_count,
+            )
+
+        statements: dict[str, tuple[str, RetrievedChunk, str]] = {}
+        for chunk in cited_project_chunks:
+            for quote in evidence_by_id.get(chunk.id, []):
+                for statement in self._technology_stack_statements(quote):
+                    key = self._normalized_match_text(statement)
+                    statements.setdefault(key, (statement, chunk, quote))
+
+        statement_count = len(statements)
+        if statement_count == 0:
+            return _StackAnswerRecovery(
+                answer=None,
+                chunk=None,
+                evidence_quote=None,
+                rejection_reason="no_explicit_stack_statement",
+                project_candidate_count=project_candidate_count,
+            )
+        if statement_count > 1:
+            return _StackAnswerRecovery(
+                answer=None,
+                chunk=None,
+                evidence_quote=None,
+                rejection_reason="multiple_stack_statements_ambiguous",
+                project_candidate_count=project_candidate_count,
+                stack_statement_count=statement_count,
+            )
+
+        statement, chunk, quote = next(iter(statements.values()))
+        return _StackAnswerRecovery(
+            answer=statement,
+            chunk=chunk,
+            evidence_quote=quote,
+            rejection_reason=None,
+            project_candidate_count=project_candidate_count,
+            stack_statement_count=statement_count,
+        )
+
+    @staticmethod
+    def _is_explicit_stack_question(question: str) -> bool:
+        return bool(
+            _EXPLICIT_STACK_QUESTION_PATTERN.search(
+                AssistantService._normalized_match_text(question)
+            )
+        )
+
+    @staticmethod
+    def _technology_stack_statements(quote: str) -> list[str]:
+        normalized_quote = " ".join(quote.split())
+        statements: list[str] = []
+        for sentence in re.split(r"(?<=[.!?])\s+", normalized_quote):
+            match = _TECH_STACK_STATEMENT_PATTERN.search(sentence)
+            if not match:
+                continue
+            items = next(
+                (
+                    match.group(name)
+                    for name in (
+                        "stack_items",
+                        "category_items",
+                        "built_items",
+                        "uses_items",
+                    )
+                    if match.group(name)
+                ),
+                "",
+            ).strip()
+            list_items = re.split(r"\s*(?:[,;]|\band\b|\bor\b)\s*", items)
+            has_named_item = any(
+                re.match(r"[A-Z][A-Za-z0-9+#./-]*\b", item.strip())
+                for item in list_items
+            )
+            if not has_named_item:
+                continue
+            if AssistantService._is_verbatim_evidence(sentence, quote):
+                statements.append(sentence.strip())
+        return statements
 
     def _anchor_fingerprint(self, kind: str, anchor: str) -> str:
         secret = self.settings.rate_limit_hash_secret.get_secret_value().encode()
@@ -760,7 +1062,18 @@ class AssistantService:
         evidence_quotes: list[str],
         cited_chunks: list[RetrievedChunk],
     ) -> list[str]:
-        list_text = answer.strip()
+        answer_sentences = re.split(r"(?<=[.!?])\s+", answer.strip())
+        answer_sentences = [
+            sentence
+            for sentence in answer_sentences
+            if not AssistantService._contains_phrase_in_quotes(
+                sentence, evidence_quotes
+            )
+        ]
+        if not answer_sentences:
+            return []
+
+        list_text = " ".join(answer_sentences)
         heading, separator, remainder = list_text.partition(":")
         if separator and AssistantService._normalized_match_text(heading) in {
             AssistantService._normalized_match_text(chunk.title)
@@ -788,6 +1101,22 @@ class AssistantService:
         if not found_item:
             return [answer.strip()]
         return unsupported
+
+    @staticmethod
+    def _classify_unsupported_stack_items(
+        items: list[str], evidence_quotes: list[str]
+    ) -> tuple[list[str], list[str]]:
+        evidence_terms = AssistantService._grounding_terms(" ".join(evidence_quotes))
+        unsupported_names: list[str] = []
+        unsupported_framing: list[str] = []
+        for item in items:
+            if re.search(r"\b\d+(?:[.,]\d+)*\b", item):
+                unsupported_names.append(item)
+            elif AssistantService._grounding_terms(item) & evidence_terms:
+                unsupported_framing.append(item)
+            else:
+                unsupported_names.append(item)
+        return unsupported_names, unsupported_framing
 
     @staticmethod
     def _contains_phrase_in_quotes(phrase: str, quotes: list[str]) -> bool:
